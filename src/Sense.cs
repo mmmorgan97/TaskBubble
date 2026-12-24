@@ -31,6 +31,22 @@ namespace TaskBubble
 
         static readonly char[] notInNames = Path.GetInvalidFileNameChars();
 
+        // a message can have the same subject as a file
+        static readonly HashSet<string> chats = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "outlook", "olk", "thunderbird", "ms-teams", "teams", "whatsapp", "whatsapp.root", "telegram", "slack" };
+
+        // "report" in Word is not report.xlsx
+        static bool Opens(string exe, string file)
+        {
+            string x = (Path.GetExtension(file) ?? "").ToLowerInvariant();
+            switch ((exe ?? "").ToLowerInvariant())
+            {
+                case "excel": return x.StartsWith(".xl") || x == ".csv" || x == ".ods" || x == ".txt";
+                case "winword": return x.StartsWith(".do") || x == ".rtf" || x == ".odt" || x == ".txt" || x == ".pdf";
+                case "powerpnt": return x.StartsWith(".pp") || x == ".odp";
+                default: return true;
+            }
+        }
+
         public static string Plain(string s)
         {
             var b = new StringBuilder(s.Length);
@@ -78,6 +94,17 @@ namespace TaskBubble
                 return null;
             }
             bool web = browsers.Contains(s.Exe ?? "");
+            // tasks that are one file: any type, and before folders that hold a file of the same name
+            var single = all.Where(k => k.Value.Only != null).ToList();
+            if (single.Count > 0)
+                foreach (string p in Pieces(title))
+                {
+                    var hits = single.Where(k => string.Equals(p, k.Value.Only, StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (hits.Count == 0 && !web && !chats.Contains(s.Exe ?? "")) hits = single.Where(k => string.Equals(p, Path.GetFileNameWithoutExtension(k.Value.Only), StringComparison.OrdinalIgnoreCase) && Opens(s.Exe, k.Value.Only)).ToList();
+                    if (hits.Count == 0) continue;
+                    var one = hits.Count == 1 ? hits[0] : hits.FirstOrDefault(k => k.Key == current);
+                    return one.Key == null ? null : new Match { TaskId = one.Key, File = one.Value.Target, Key = one.Key + "|" + one.Value.Only };
+                }
             foreach (string p in Pieces(title))
             {
                 if (p.Length > 3 && (p[1] == ':' && p[2] == '\\' || p.StartsWith("\\\\")))
@@ -92,7 +119,7 @@ namespace TaskBubble
                 foreach (string n in names)
                 {
                     string path;
-                    var hits = all.Where(k => k.Value.Names.ContainsKey(n)).ToList();
+                    var hits = all.Where(k => k.Value.Only == null && k.Value.Names.ContainsKey(n)).ToList();
                     if (hits.Count == 0) continue;
                     var one = hits.Count == 1 ? hits[0] : hits.FirstOrDefault(k => k.Key == current);
                     if (one.Key == null) return null;                       // could be either: don't guess

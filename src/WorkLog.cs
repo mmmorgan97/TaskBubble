@@ -122,8 +122,8 @@ namespace TaskBubble
         const string TypeBook = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml", TypeSheet = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml", TypeStyle = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
 
         //                                   0 title            1 start date       2 start time        3 end date        4 end time          5 time               6 folder      7
-        static readonly string[] doneAr = { "المهمة", "تاريخ البداية", "وقت البداية", "تاريخ النهاية", "وقت النهاية", "الوقت الفعلي", "الفولدر", "ID" };
-        static readonly string[] doneEn = { "Task", "Start date", "Start time", "End date", "End time", "Actual time", "Folder", "ID" };
+        static readonly string[] doneAr = { "المهمة", "تاريخ البداية", "وقت البداية", "تاريخ النهاية", "وقت النهاية", "الوقت الفعلي", "الفولدر أو الملف", "ID" };
+        static readonly string[] doneEn = { "Task", "Start date", "Start time", "End date", "End time", "Actual time", "Folder or file", "ID" };
         static readonly string[] dayAr = { "التاريخ", "اليوم", "ساعات العمل الفعلية", "اشتغلت على" };
         static readonly string[] dayEn = { "Date", "Day", "Actual working hours", "Worked on" };
         static readonly int[] doneStyle = { 2, 3, 4, 3, 4, 5, 2, 2 }, dayStyle = { 3, 2, 5, 2 };
@@ -219,7 +219,7 @@ namespace TaskBubble
                 Col = new int[ar.Length];
                 for (int i = 0; i < ar.Length; i++)
                 {
-                    var c = head.SelectNodes("m:c", N).Cast<XmlElement>().FirstOrDefault(k => { string v = Value(k); return v == ar[i] || v == en[i]; });
+                    var c = head.SelectNodes("m:c", N).Cast<XmlElement>().FirstOrDefault(k => { string v = Value(k); return v == ar[i] || v == en[i] || ar[i] == "الفولدر أو الملف" && (v == "الفولدر" || v == "Folder"); });
                     if (c == null) throw new Unknown();
                     Col[i] = Column(c);
                     string now = Tr.T(ar[i], en[i]);

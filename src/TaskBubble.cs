@@ -18,7 +18,7 @@ using WF = System.Windows.Forms;
 using SD = System.Drawing;
 
 [assembly: AssemblyTitle("TaskBubble")]
-[assembly: AssemblyVersion("8.1.1.0")]
+[assembly: AssemblyVersion("8.2.0.0")]
 
 namespace TaskBubble
 {
@@ -286,15 +286,20 @@ namespace TaskBubble
             FolderBox.TextWrapping = TextWrapping.NoWrap;
             FolderBox.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
             Body.Children.Remove(FolderBox);
-            var pick = Glass.Pill(Tr.T("اختار…", "Choose…"), false, delegate
-            {
-                string p = Shell.PickFolder(new WindowInteropHelper(this).Handle, Shell.Clean(FolderBox.Text));
-                if (p != null) FolderBox.Text = p;
-            });
-            pick.Margin = new Thickness(8, 0, 0, 0); pick.VerticalAlignment = VerticalAlignment.Center;
             var row = new DockPanel();
-            DockPanel.SetDock(pick, Dock.Right);
-            row.Children.Add(pick); row.Children.Add(FolderBox);
+            foreach (bool one in new[] { true, false })
+            {
+                bool file = one;
+                var pick = Glass.Pill(file ? Tr.T("ملف…", "File…") : Tr.T("فولدر…", "Folder…"), false, delegate
+                {
+                    string p = Shell.Pick(new WindowInteropHelper(this).Handle, Shell.Clean(FolderBox.Text), file);
+                    if (p != null) FolderBox.Text = p;
+                });
+                pick.Margin = new Thickness(6, 0, 0, 0); pick.VerticalAlignment = VerticalAlignment.Center;
+                DockPanel.SetDock(pick, Dock.Right);
+                row.Children.Add(pick);
+            }
+            row.Children.Add(FolderBox);
             Body.Children.Add(row);
             Save = delegate
             {
@@ -387,7 +392,7 @@ namespace TaskBubble
         {
             var h = Label(Tr.T("تحديثات «", "Changes in “") + t.Title + Tr.T("»", "”"), 16, false);
             h.FontWeight = FontWeights.Bold; h.MaxHeight = 44; h.TextTrimming = TextTrimming.CharacterEllipsis;
-            if (!watching) Label(Tr.T("الفولدر مش متاح دلوقتي، هحاول تاني لوحدي", "The folder is not available now, I will keep trying"), 12, true);
+            if (!watching) Label(Tr.T("المكان ده مش متاح دلوقتي، هحاول تاني لوحدي", "It is not available now, I will keep trying"), 12, true);
             var list = new StackPanel();
             foreach (var x in Enumerable.Reverse(log.Items).Take(100))
             {

@@ -546,6 +546,41 @@ namespace TaskBubble
             c.Stop();
         }
 
+        // a task that is one file
+        static void OneFile(string data, string dir)
+        {
+            dir = Path.GetFullPath(dir); string sub = Path.Combine(dir, "folder"); Directory.CreateDirectory(sub);
+            var c = new Controller(data); c.Quiet = true; c.AddFolders(new List<string> { sub }); var t = c.Store.Tasks[0];
+            // one file, of any type
+            string f1 = Path.Combine(dir, "خطة العمل v2.rvt"), f2 = Path.Combine(dir, "Budget.xlsx"), f3 = Path.Combine(dir, "clip & notes.xyz");
+            foreach (string f in new[] { f1, f2, f3 }) File.WriteAllText(f, "x");
+            foreach (string f in new[] { f1, f2, f3, f2 }) Controller.Send(dir, f);
+            int had = c.Store.Tasks.Count; c.TakeInbox(); Wait(1200);
+            var one = c.Store.Tasks.Skip(had).ToList();
+            Check("files of any type become tasks, each once, without the extension", one.Count == 3 && one[0].Title == "خطة العمل v2" && one[1].Folder == f2 && one[2].Title == "clip & notes" && one.All(x => c.Watches[x.Id].Only != null));
+            Func<string, string, string> whose = delegate(string title, string exe) { var m = Finder.Find(new Seen { Title = title, Exe = exe }, c.Watches, null); return m == null ? "-" : one.FindIndex(x => x.Id == m.TaskId).ToString(); };
+            Check("time counts for a file of any type", whose("Autodesk Revit 2025 - [خطة العمل v2 - Floor Plan]", "Revit") == "0" && whose("Budget - Excel", "EXCEL") == "1" && whose("clip & notes.xyz - App", "app") == "2" && whose("Budget.xlsx — Firefox", "firefox") == "1");
+            Check("something else with that name does not count", whose("Budget - Word", "WINWORD") == "-" && whose("Budget - Message (HTML)", "OUTLOOK") == "-" && whose("Budget - Google Search — Firefox", "firefox") == "-" && whose("Budget.docx - Word", "WINWORD") == "-");
+            File.AppendAllText(f1, "y"); File.WriteAllText(Path.Combine(dir, "next to it.txt"), "x"); Wait(3600);
+            Check("a change in it is noted, its neighbours are not", c.Logs[one[0].Id].Last != null && c.Logs[one[0].Id].Last.Kind == "mod" && c.Logs[one[0].Id].Items.All(x => x.Path == f1) && c.LastChange(one[0], false).StartsWith("اتعدّل"));
+            // saved the way some programs do it: the old one is renamed, a new one is written
+            File.Move(f2, f2 + ".bak"); File.WriteAllText(f2, "new"); Wait(3600);
+            Check("saving through a second file is not a rename", one[1].Folder == f2 && c.Logs[one[1].Id].Last.Kind != "del");
+            string f4 = Path.Combine(dir, "خطة نهائية.rvt"); File.Move(f1, f4); Wait(3600);
+            Check("renamed: the task goes with it", one[0].Folder == f4 && one[0].Title == "خطة نهائية" && c.Watches[one[0].Id].Target == f4 && c.Logs[one[0].Id].Last.Kind == "ren" && Store.Load(data).Tasks.Any(x => x.Folder == f4));
+            DateTime then = c.Logs[one[0].Id].Last.At; Wait(1200); File.AppendAllText(f4, "z"); Wait(3600);
+            Check("and is still followed", c.Logs[one[0].Id].Last.At > then.AddSeconds(1) && c.Logs[one[0].Id].Last.Path == f4);
+            Check("its menu speaks of a file", c.BuildMenu(one[0], false).Any(x => x.Text == "افتح الملف") && c.BuildMenu(t, false).Any(x => x.Text == "افتح الفولدر") && c.BuildMenu(t, false).Any(x => x.Text == "اربط بملف تاني…"));
+            Check("both folders and files get the entry", Shell.Verbs.Length == 2 && Shell.Verbs.Any(v => v.Contains(@"\*\")) && Shell.Verbs.Any(v => v.Contains("Directory")));
+            // a shortcut to a file is that file
+            string lnk = Path.Combine(dir, "to it.lnk"); object w = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            object l = w.GetType().InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, w, new object[] { lnk });
+            l.GetType().InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, l, new object[] { f3 }); l.GetType().InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, l, null);
+            int n = c.Store.Tasks.Count; c.AddFolders(new List<string> { lnk }); Check("a shortcut stands for its file", Shell.Real(lnk) == f3 && c.Store.Tasks.Count == n);
+            File.Delete(f3); Wait(3600); Check("deleted: noted, the task stays", c.Logs[one[2].Id].Last.Kind == "del" && c.Store.Open.Contains(one[2]));
+            c.Stop();
+        }
+
         static void Icon(string dir)       // the program's icon, made of the same film
         {
             int[] sizes = { 16, 20, 24, 32, 48, 256 };
@@ -827,16 +862,17 @@ namespace TaskBubble
         }
 
         // the small ones around the big one: how freely they move
-        static void Swarm(string data, string dir)
+        static void Swarm(string data, string dir, bool corner = false)
         {
             var pics = new List<BitmapSource>();
             foreach (int count in new[] { 3, 6, 15 })
             {
                 File.Delete(data);
-                var c = new Controller(data); c.Quiet = true; c.Store.Cat = false;
+                var c = new Controller(data); c.Quiet = true; c.Store.Cat = false; 
                 c.AddTasks(Enumerable.Range(1, count).Select(x => "t" + x).ToArray());
                 for (int i = 0; i < 6000 && c.Now != Controller.Phase.Rest; i++) Run(c, 0.03, Away);
-                Run(c, 4, Away);
+                if (corner) { double half = Controller.MainD / 2 * c.S; c.AX = count == 6 ? c.Area().Left + half + 2 : c.Area().Right - half - (count == 3 ? 2 : 16 * c.S); foreach (var q in c.ById.Values) { q.X = c.AX + (count == 6 ? -20 : 20); q.Y = c.Area().Bottom - 14 * c.S; } }
+                Run(c, 5, Away);
                 var main = c.MainBubble; var small = c.ById.Values.Where(b => b != main).ToList(); const int W = 460, H = 330;
                 var min = small.ToDictionary(b => b, b => new Point(1e9, 1e9)); var max = small.ToDictionary(b => b, b => new Point(-1e9, -1e9));
                 double cover = 0, bump = 0, away = 0, quick = 0, sum = 0; int frames = 0;
@@ -865,6 +901,7 @@ namespace TaskBubble
                 var r = new RenderTargetBitmap(W, H, 96, 96, PixelFormats.Pbgra32); r.Render(dv); pics.Add(r);
                 double least = small.Min(b => Math.Sqrt(Math.Pow(max[b].X - min[b].X, 2) + Math.Pow(max[b].Y - min[b].Y, 2)));
                 log.WriteLine(string.Format("INFO {0} tasks, big one lying still: each wanders over at least {1:0}px, speed {2:0} average {3:0} most, farthest {4:0}px, overlap with the big one {5:0.0}px, with each other {6:0.0}px", count, least, sum / frames, quick, away, cover, bump));
+                log.WriteLine(string.Format("INFO {0}: the big one lay {1:0}px from the nearer side of the screen", count, Math.Min(main.X - c.Area().Left, c.Area().Right - main.X)));
                 Check(count + ": none is stuck in one place", least > 45 * c.S);
                 Check(count + ": calm, near, and not over each other", sum / frames < 60 * c.S && away < 260 * c.S && cover < 3 && bump < 8);
                 c.AY -= 300; c.Throw(1500 * c.S, -500 * c.S); double lag = 0; for (int i = 0; i < 60; i++) { Run(c, 0.02, Away); lag = Math.Max(lag, small.Max(b => Math.Sqrt(Math.Pow(b.X - main.X, 2) + Math.Pow(b.Y - main.Y, 2)))); }
@@ -930,7 +967,7 @@ namespace TaskBubble
         {
             var c = Sample(data); c.Quiet = true; var cat = c.Cat;
             var slide = new Dictionary<string, double[]>(); double[] px = null, pu = null; double x0 = 0; int d0 = 0; Cat.Mood m0 = Cat.Mood.Hidden;
-            for (int i = 0; i < 24000; i++)
+            for (int i = 0; i < 24000 || i < 120000 && !(slide.ContainsKey("Walk") && slide.ContainsKey("Run")); i++)
             {
                 now += 0.01; c.Frame(now, 0.01, Away, false);
                 bool legs = cat.State == Cat.Mood.Walk || cat.State == Cat.Mood.Run || cat.State == Cat.Mood.Wait || cat.State == Cat.Mood.Follow;
@@ -1068,9 +1105,11 @@ namespace TaskBubble
                 else if (part == "sink") Sinking(data);
                 else if (part == "tricks") Tricks(data, dir);
                 else if (part == "swarm") Swarm(data, dir);
+                else if (part == "corner") Swarm(data, dir, true);
                 else if (part == "hours" || part == "hours2") Hours(data, dir, part == "hours2");
                 else if (part == "steps") Steps(data);
                 else if (part == "readme") Readme(data, dir);
+                else if (part == "onefile") OneFile(data, dir);
                 else if (part == "english") English(data, dir);
                 else if (part == "senses") Senses(data, dir);
                 else if (part == "extras") Extras(data, dir);

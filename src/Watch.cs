@@ -86,7 +86,10 @@ namespace TaskBubble
         readonly Dictionary<string, Pend> pending = new Dictionary<string, Pend>(StringComparer.OrdinalIgnoreCase);
         readonly Timer timer;
         FileSystemWatcher fsw;
-        string root, only;
+        string root; volatile string only;
+        public string Only { get { return only; } }                 // the file's name, when just one file is watched
+        readonly Action<string> moved;                             // that file was given another name
+        string newName;
         volatile bool dead;
         int busy;
         DateTime nextTry = DateTime.MinValue, scanFrom;
@@ -94,11 +97,11 @@ namespace TaskBubble
         static readonly Regex junk = new Regex(@"^(~.*|.*\.(tmp|temp|crdownload|part|partial|lock|ldb|laccdb)|thumbs\.db|desktop\.ini|[0-9a-f]{8})$", RegexOptions.IgnoreCase);
         static readonly Regex junkDir = new Regex(@"\\(\.git|node_modules|__pycache__|\$recycle\.bin|system volume information)(\\|$)", RegexOptions.IgnoreCase);
 
-        public FolderWatch(string target, DateTime since, string dataFile, Action<List<LogEntry>, bool> found)
+        public FolderWatch(string target, DateTime since, string dataFile, Action<List<LogEntry>, bool> found, Action<string> moved = null)
         {
-            Target = target; this.since = scanFrom = since; this.found = found;
+            Target = target; this.since = scanFrom = since; this.found = found; this.moved = moved;
             string dir = Path.GetDirectoryName(dataFile);
-            own = new[] { dataFile, Path.Combine(dir, "errors.log"), Path.Combine(dir, "history"), Path.Combine(dir, "inbox") };
+            own = new[] { dataFile, Path.Combine(dir, "errors.log"), Path.Combine(dir, "history"), Path.Combine(dir, "inbox"), Path.Combine(dir, "worklog.json"), Path.Combine(dir, "Work log.xlsx") };
             timer = new Timer(delegate { Tick(); }, null, 50, 700);
         }
 
@@ -106,7 +109,7 @@ namespace TaskBubble
 
         bool Ignored(string p)
         {
-            if (only != null && !string.Equals(Path.GetFileName(p), only, StringComparison.OrdinalIgnoreCase)) return true;
+            if (only != null) return !string.Equals(Path.GetFileName(p), only, StringComparison.OrdinalIgnoreCase);      // chosen by hand: any type will do
             return junk.IsMatch(Path.GetFileName(p)) || junkDir.IsMatch(p) || own.Any(o => p.StartsWith(o, StringComparison.OrdinalIgnoreCase));
         }
 
@@ -150,7 +153,7 @@ namespace TaskBubble
                 {
                     // Word and Excel save by writing a temporary file and swapping names
                     if (a && b) return;
-                    if (b) { Deleted(e.OldFullPath); return; }
+                    if (b) { Deleted(e.OldFullPath); if (only != null) newName = junk.IsMatch(Path.GetFileName(e.FullPath)) ? null : e.FullPath; return; }
                     if (a) { Created(e.FullPath, true); return; }
                     Pend o; pending.TryGetValue(e.OldFullPath, out o);
                     pending.Remove(e.OldFullPath);
@@ -201,6 +204,13 @@ namespace TaskBubble
             else foreach (var k in ready)
                 {
                     var p = k.Value;
+                    // the one file is gone and the new name is there: renamed. (Some programs rename the old one and write a new one; then it is still there.)
+                    if (only != null && p.Del && newName != null && !File.Exists(Target) && File.Exists(newName))
+                    {
+                        res.Add(new LogEntry { At = p.Last, Kind = "ren", Path = newName, Old = Target });
+                        if (!dead) { found(res, false); if (moved != null) moved(newName); }
+                        return;
+                    }
                     string kind = p.Del ? "del" : p.From != null ? "ren" : p.New ? "new" : "mod";
                     if (kind == "new" && p.ViaTemp && File.Exists(k.Key) && (DateTime.UtcNow - File.GetCreationTimeUtc(k.Key)).TotalMinutes > 1) kind = "mod";
                     if (kind == "del") { string gone; if (Names.TryGetValue(Path.GetFileName(k.Key), out gone) && gone == k.Key && Names.TryRemove(Path.GetFileName(k.Key), out gone)) named--; }
@@ -215,6 +225,12 @@ namespace TaskBubble
         void Scan(DateTime from)
         {
             var res = new List<LogEntry>();
+            if (only != null)
+            {
+                var f = new FileInfo(Target); Name(Target);
+                if (f.Exists && f.LastWriteTimeUtc > from && !dead) found(new List<LogEntry> { new LogEntry { At = f.LastWriteTimeUtc > DateTime.UtcNow ? DateTime.UtcNow : f.LastWriteTimeUtc, Kind = "mod", Path = Target } }, true);
+                return;
+            }
             var clock = Stopwatch.StartNew();
             var todo = new Queue<string>();
             todo.Enqueue(root);

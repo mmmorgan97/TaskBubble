@@ -296,7 +296,7 @@ namespace TaskBubble
         }
 
         // d in 96-dpi units, scale = screen scale
-        public static Label Make(string key, double d, double scale, string title, string sub, bool alert, bool icons, bool hasFolder, bool hasNotes, bool hasLog)
+        public static Label Make(string key, double d, double scale, string title, string sub, bool alert, bool icons, bool hasFolder, bool hasNotes, bool hasLog, bool isFile = false)
         {
             int n = title.Length;
             bool big = d > 120, mid = !big && d > 96;
@@ -316,7 +316,7 @@ namespace TaskBubble
                 if (icons)
                     for (int i = 0; i < 3; i++)
                     {
-                        var it = new FormattedText(i == 0 ? "\uF12B" : i == 1 ? "\uE70B" : "\uE81C", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Icons, 16.5, Brushes.White);
+                        var it = new FormattedText(i == 0 ? isFile ? "\uE8A5" : "\uF12B" : i == 1 ? "\uE70B" : "\uE81C", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Icons, 16.5, Brushes.White);
                         var g = it.BuildGeometry(new Point(0, 0));
                         Point at = IconAt(d, i);
                         var b = g.Bounds;
@@ -449,6 +449,7 @@ namespace TaskBubble
         public bool Bursting;
         public double Pop;                               // 1 when just added: swells for a moment, then falls to 0
         public readonly double Mood = rnd.NextDouble(), Roam = rnd.NextDouble();   // its own way of drifting, and how far it strays
+        public double HomeX, HomeY, Bored;         // where it has been lately, and for how long it hardly moved
         public readonly FilmState Film = new FilmState();
         public int[] Px;
         public int Box, Left, Top;

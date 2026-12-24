@@ -50,48 +50,69 @@ namespace TaskBubble
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         static extern int SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid iid, out IItem item);
 
-        static IDialog NewDialog(string start)
+        static IDialog NewDialog(string start, bool file)
         {
             var d = (IDialog)new OpenDialog();
             uint o; d.GetOptions(out o);
-            d.SetOptions(o | 0x20 | 0x40);   // folders only, real paths only
-            d.SetTitle(Tr.T("اختار فولدر التاسك", "Choose the task's folder"));
+            d.SetOptions(o | 0x40 | (file ? 0x1000u : 0x20u));   // real paths only; a file that exists, or a folder
+            d.SetTitle(file ? Tr.T("اختار ملف التاسك", "Choose the task's file") : Tr.T("اختار فولدر التاسك", "Choose the task's folder"));
+            if (!string.IsNullOrEmpty(start) && File.Exists(start)) start = IOPath.GetDirectoryName(start);
             Guid iid = typeof(IItem).GUID; IItem at;
             if (!string.IsNullOrEmpty(start) && SHCreateItemFromParsingName(start, IntPtr.Zero, ref iid, out at) == 0) d.SetFolder(at);
             return d;
         }
 
-        public static bool PickerWorks() { return NewDialog(@"C:\Windows") != null; }
+        public static bool PickerWorks() { return NewDialog(@"C:\Windows", false) != null && NewDialog(@"C:\Windows\win.ini", true) != null; }
 
-        public static string PickFolder(IntPtr parent, string start)
+        public static string Pick(IntPtr parent, string start, bool file)
         {
-            IDialog d = NewDialog(start);
+            IDialog d = NewDialog(start, file);
             if (d.Show(parent) != 0) return null;
             IItem r; d.GetResult(out r);
             string p; r.GetDisplayName(0x80058000, out p);
             return p;
         }
 
-        // "Add task" on folders in Explorer. Current user only, so no admin rights; removed again from the bubble's menu.
-        const string Verb = @"Software\Classes\Directory\shell\TaskBubble";
+        // "Add task" on folders and on files of every type. Current user only, so no admin rights; removed again from the settings.
+        public static readonly string[] Verbs = { @"Software\Classes\Directory\shell\TaskBubble", @"Software\Classes\*\shell\TaskBubble" };
 
         public static string MenuCommand(string exe) { return "\"" + exe + "\" --add \"%1\""; }
 
-        public static bool MenuOn(string exe)
+        static bool Has(string verb, string exe)
         {
-            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Verb + @"\command"))
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(verb + @"\command"))
                 return k != null && (k.GetValue("") as string) == MenuCommand(exe);
         }
 
+        public static bool MenuOn(string exe) { return Verbs.All(v => Has(v, exe)); }
+
         public static void SetMenu(string exe, bool on)
         {
-            if (!on) { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(Verb, false); return; }
-            using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Verb))
+            foreach (string v in Verbs)
             {
-                k.SetValue("", Tr.T("إضافة تاسك", "Add task"));
-                k.SetValue("Icon", "\"" + exe + "\"");
-                using (var c = k.CreateSubKey("command")) c.SetValue("", MenuCommand(exe));
+                if (!on) { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(v, false); continue; }
+                using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(v))
+                {
+                    k.SetValue("", Tr.T("إضافة تاسك", "Add task"));
+                    k.SetValue("Icon", "\"" + exe + "\"");
+                    using (var c = k.CreateSubKey("command")) c.SetValue("", MenuCommand(exe));
+                }
             }
+        }
+
+        // a shortcut stands for what it points to
+        public static string Real(string path)
+        {
+            if (!path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return path;
+            try
+            {
+                object w = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                object l = w.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, w, new object[] { path });
+                string to = l.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, l, null) as string;
+                if (!string.IsNullOrEmpty(to) && (File.Exists(to) || Directory.Exists(to))) return to;
+            }
+            catch (Exception) { }
+            return path;
         }
 
         public static string Clean(string s) { return (s ?? "").Trim().Trim('"').Trim(); }
@@ -103,6 +124,7 @@ namespace TaskBubble
             {
                 try
                 {
+                    if (File.Exists(path)) path = Controller.Safe(path);       // a program is never started, its folder opens
                     if (Directory.Exists(path) || File.Exists(path)) { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); return; }
                 }
                 catch (System.ComponentModel.Win32Exception) { }
@@ -603,18 +625,31 @@ namespace TaskBubble
                 double wx = main.VX * 0.4 - uy * round + (Math.Sin(now * 0.57 + m) + 0.6 * Math.Sin(now * 1.13 + m * 2.3)) * 15 * S;
                 double wy = main.VY * 0.4 + ux * round + (Math.Sin(now * 0.49 + m * 1.4) + 0.6 * Math.Sin(now * 0.97 + m * 3.1)) * 15 * S;
                 double pull = dist > far ? -(dist - far) * 1.5 - Math.Max(0, dist - far - 60 * S) * 2.5 : dist < near ? Math.Min(300 * S, (near - dist) * 13) : 0;
-                wx += ux * pull; wy += uy * pull;
+                // the big one lies by the side of the screen and leaves no way past it there: up and out
+                double most = (dx < 0 ? main.X - a.Left : a.Right - main.X) - b.D / 2;
+                bool boxed = most < near && dy > -Math.Sqrt(Math.Max(0, near * near - most * most)) - 3 * S && dist < near + 40 * S;
+                if (boxed) { wx = (dx < 0 ? -40 : 40) * S; wy = -95 * S; }
+                else { wx += ux * pull; wy += uy * pull; }
+                // in a crowd one can be held in its place by the others: after a few seconds it makes its way round, over the top
+                b.HomeX += (dx - b.HomeX) * Math.Min(1, dt / 5); b.HomeY += (dy - b.HomeY) * Math.Min(1, dt / 5);
+                bool still = Math.Abs(dx - b.HomeX) + Math.Abs(dy - b.HomeY) < 14 * S;
+                b.Bored = Math.Max(0, Math.Min(9, b.Bored + (still ? dt : -1.5 * dt)));
+                if (b.Bored > 4 && !boxed)
+                {
+                    double side = (uy > -0.8 ? dx > 0 : a.Right - main.X < main.X - a.Left) ? 1 : -1, go = Math.Min(30, (b.Bored - 4) * 10) * S;
+                    wx += uy * side * go; wy -= ux * side * go;
+                }
                 foreach (var o in loose)
                 {
                     if (o == b) continue;
                     double ox = b.X - o.X, oy = b.Y - o.Y, od = Math.Sqrt(ox * ox + oy * oy) + 0.01, room = (b.D + o.D) / 2 + 12 * S;
-                    if (od < room) { wx += ox / od * (room - od) * 6; wy += oy / od * (room - od) * 6; }
+                    if (od < room) { double off = (room - od) * 6 + Math.Max(0, room - 10 * S - od) * 14; wx += ox / od * off; wy += oy / od * off; }     // firmer once they touch
                 }
-                if (dist < near + 10 * S && b.Y + b.D / 2 > a.Bottom - 26 * S) { wx += (dx < 0 ? -1 : 1) * (70 * S + 9 * Math.Max(0, near - 8 * S - dist)); wy -= 55 * S; }      // never wedged between the big one and the taskbar
+                if (!boxed && dist < near + 10 * S && b.Y + b.D / 2 > a.Bottom - 26 * S) { wx += (dx < 0 ? -1 : 1) * (70 * S + 9 * Math.Max(0, near - 8 * S - dist)); wy -= 55 * S; }      // never wedged between the big one and the taskbar
                 double e = b.D / 2 + 16 * S;                                                          // light: it hardly touches the edges
                 wx += Math.Max(0, a.Left + e - b.X) * 4 - Math.Max(0, b.X - (a.Right - e)) * 4;
                 wy += Math.Max(0, a.Top + e - b.Y) * 4 - Math.Max(0, b.Y - (a.Bottom - e)) * 4;
-                double kk = dist < near ? Math.Min(1, dt * 9) : k;
+                double kk = boxed || dist < near ? Math.Min(1, dt * 9) : k;
                 b.VX += (wx - b.VX) * kk; b.VY += (wy - b.VY) * kk;
             }
         }
@@ -641,9 +676,29 @@ namespace TaskBubble
                 string id = t.Id;
                 var ui = Dispatcher.CurrentDispatcher;
                 FolderWatch w = null;
-                w = new FolderWatch(t.Folder, since, dataPath, delegate(List<LogEntry> l, bool scan) { ui.BeginInvoke(new Action(delegate { Found(id, w, l, scan); })); });
+                w = new FolderWatch(t.Folder, since, dataPath, delegate(List<LogEntry> l, bool scan) { ui.BeginInvoke(new Action(delegate { Found(id, w, l, scan); })); },
+                    delegate(string to) { ui.BeginInvoke(new Action(delegate { Moved(id, w, to); })); });
                 Watches[t.Id] = w;
             }
+        }
+
+        // the task's one file has a new name: the task goes with it
+        void Moved(string id, FolderWatch from, string to)
+        {
+            FolderWatch w; var t = Store.Tasks.FirstOrDefault(x => x.Id == id);
+            if (t == null || !Watches.TryGetValue(id, out w) || w != from) return;
+            if (t.Title == IOPath.GetFileNameWithoutExtension(t.Folder)) t.Title = IOPath.GetFileNameWithoutExtension(to);
+            if (string.Equals(t.LastFile, t.Folder, StringComparison.OrdinalIgnoreCase)) t.LastFile = to;
+            t.Folder = Logs[id].Folder = to;
+            Logs[id].Save(); Store.Save();
+            SyncWatches();
+        }
+
+        // one file, not a folder (known from the watch, so a network drive is never waited for)
+        bool IsFile(TaskItem t)
+        {
+            FolderWatch w;
+            return !string.IsNullOrEmpty(t.Folder) && Watches.TryGetValue(t.Id, out w) && w.Only != null;
         }
 
         void Found(string id, FolderWatch from, List<LogEntry> l, bool scan)
@@ -666,6 +721,7 @@ namespace TaskBubble
         {
             var e = Latest(t);
             if (e == null) return "";
+            if (IsFile(t)) return HistoryCard.What(e) + " " + Ar.Ago(e.At);         // its name is known already
             string f = HistoryCard.FileOf(e), ext = IOPath.GetExtension(f);
             if (!roomy)
             {
@@ -718,8 +774,9 @@ namespace TaskBubble
                 else if (icons && alert) sub += "\n" + Tr.T("منسي ", "Forgotten · ") + Ar.Ago(used);
             }
             bool folder = t != null && !string.IsNullOrEmpty(t.Folder), notes = t != null && !string.IsNullOrEmpty(t.Notes), logged = t != null && Logs.ContainsKey(t.Id) && Logs[t.Id].Last != null;
-            string key = d + "|" + title + "|" + sub + "|" + alert + icons + folder + notes + logged;
-            if (b.Label == null || b.Label.Key != key) b.Label = Label.Make(key, d, S, title, sub, alert, icons, folder, notes, logged);
+            bool file = t != null && IsFile(t);
+            string key = file + "|" + d + "|" + title + "|" + sub + "|" + alert + icons + folder + notes + logged;
+            if (b.Label == null || b.Label.Key != key) b.Label = Label.Make(key, d, S, title, sub, alert, icons, folder, notes, logged, file);
         }
 
         public void Expand()
@@ -808,7 +865,7 @@ namespace TaskBubble
         {
             var t = TaskOf(b);
             if (t == null) return;
-            t.Folder = path;
+            t.Folder = Shell.Real(path);
             b.Energy = 1;
             Store.Save();
             SyncWatches();
@@ -1039,11 +1096,11 @@ namespace TaskBubble
             var added = new List<TaskItem>(); TaskItem known = null;
             foreach (string raw in folders)
             {
-                string path = Shell.Clean(raw), bare = Bare(raw);
+                string path = Shell.Real(Shell.Clean(raw)), bare = Bare(path);
                 if (bare.Length == 0) continue;
                 var same = Store.Open.FirstOrDefault(x => string.Equals(Bare(x.Folder), bare, StringComparison.OrdinalIgnoreCase));
                 if (same != null) { known = same; continue; }
-                string name = IOPath.GetFileName(bare);
+                string name = File.Exists(bare) ? IOPath.GetFileNameWithoutExtension(bare) : IOPath.GetFileName(bare);
                 var t = Store.Add(string.IsNullOrEmpty(name) ? path : name);
                 t.Folder = bare.EndsWith(":") ? bare + "\\" : bare;
                 added.Add(t);
@@ -1058,7 +1115,7 @@ namespace TaskBubble
 
         void OpenFolder(TaskItem t)
         {
-            if (string.IsNullOrEmpty(t.Folder)) { PickFolder(t); return; }
+            if (string.IsNullOrEmpty(t.Folder)) { PickFor(t, false); return; }
             OpenPath(t.Folder);
         }
 
@@ -1077,14 +1134,14 @@ namespace TaskBubble
             });
         }
 
-        void PickFolder(TaskItem t)
+        void PickFor(TaskItem t, bool file)
         {
             modal = true;
             try
             {
                 IntPtr h = MainBubble.Form.Handle;
                 SetForegroundWindow(h);
-                string p = Shell.PickFolder(h, t.Folder);
+                string p = Shell.Pick(h, t.Folder, file);
                 if (p != null) { t.Folder = p; Store.Save(); SyncWatches(); }
             }
             finally { modal = false; }
@@ -1095,7 +1152,7 @@ namespace TaskBubble
 
         void ShowHistory(TaskItem t)
         {
-            if (string.IsNullOrEmpty(t.Folder)) { PickFolder(t); return; }
+            if (string.IsNullOrEmpty(t.Folder)) { PickFor(t, false); return; }
             SyncWatches();
             Collapse();
             ShowCard(new HistoryCard(t, Logs[t.Id], Watches[t.Id].Watching, delegate(string p) { OpenPath(p); }));
@@ -1138,9 +1195,10 @@ namespace TaskBubble
             Action line = delegate { if (m.Count > 0) m.Add(new MenuEntry(null, null, false)); };
             if (t != null)
             {
-                bool has = !string.IsNullOrEmpty(t.Folder);
-                if (has) { add(Tr.T("افتح الفولدر", "Open folder"), delegate { OpenFolder(t); }); add(Tr.T("تحديثات الفولدر", "What changed in it"), delegate { ShowHistory(t); }); }
-                add(has ? Tr.T("غيّر الفولدر…", "Change folder…") : Tr.T("حط فولدر للتاسك…", "Link a folder…"), delegate { PickFolder(t); });
+                bool has = !string.IsNullOrEmpty(t.Folder), one = IsFile(t);
+                if (has) { add(one ? Tr.T("افتح الملف", "Open file") : Tr.T("افتح الفولدر", "Open folder"), delegate { OpenFolder(t); }); add(one ? Tr.T("تحديثات الملف", "Its changes") : Tr.T("تحديثات الفولدر", "What changed in it"), delegate { ShowHistory(t); }); }
+                add(has ? Tr.T("اربط بفولدر تاني…", "Link another folder…") : Tr.T("اربط بفولدر…", "Link a folder…"), delegate { PickFor(t, false); });
+                add(has ? Tr.T("اربط بملف تاني…", "Link another file…") : Tr.T("اربط بملف…", "Link a file…"), delegate { PickFor(t, true); });
                 add(Tr.T("ملاحظات وتعديل…", "Notes and details…"), delegate { Edit(t, true); });
                 add(Tr.T("خلصت التاسك ده", "Done with this task"), delegate { Finish(t); });
                 add(Tr.T("امسح", "Delete"), delegate { Delete(t); });
