@@ -714,6 +714,7 @@ namespace TaskBubble
             if (ById.TryGetValue(id, out b)) b.Energy = Math.Max(b.Energy, 0.8);      // a small shiver
         }
 
+        bool Touched(TaskItem t) { var e = Latest(t); return e != null && t.Added != null && e.At > t.Added; }
         LogEntry Latest(TaskItem t) { TaskLog l; return Logs.TryGetValue(t.Id, out l) ? l.Last : null; }
         DateTime LastUsed(TaskItem t) { var e = Latest(t); return e != null && e.At > t.LastActive ? e.At : t.LastActive; }
 
@@ -757,7 +758,7 @@ namespace TaskBubble
             {
                 title = t.Title; d = Expanded ? MainOpenD : MainD;
                 string more = !string.IsNullOrEmpty(t.Note) ? t.Note : LastChange(t, Expanded);
-                sub = Ar.Worked(t.Secs) + (more == "" ? "" : "\n" + more);
+                sub = Ar.Worked(t.Secs, Touched(t)) + (more == "" ? "" : "\n" + more);
                 icons = Expanded;
             }
             else
@@ -767,7 +768,7 @@ namespace TaskBubble
                 if (alert) b.Film.Alert = 0.55f;
                 if (!Expanded) return;           // small ones carry no words; the old label fades with size
                 title = t.Title;
-                sub = Ar.Worked(t.Secs);
+                sub = Ar.Worked(t.Secs, Touched(t));
                 icons = b == Hovered;
                 d = icons ? HoverD : OpenD;
                 if (icons && !string.IsNullOrEmpty(t.Note)) sub += "\n" + t.Note;

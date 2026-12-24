@@ -18,7 +18,7 @@ using WF = System.Windows.Forms;
 using SD = System.Drawing;
 
 [assembly: AssemblyTitle("TaskBubble")]
-[assembly: AssemblyVersion("8.2.0.0")]
+[assembly: AssemblyVersion("8.3.0.0")]
 
 namespace TaskBubble
 {
@@ -174,10 +174,11 @@ namespace TaskBubble
         }
 
         // hours really worked, short enough for a bubble; never turned into days
-        public static string Worked(double seconds)
+        public static string Worked(double seconds, bool touched = false)
         {
             int m = (int)(seconds / 60), h = m / 60;
-            if (m < 1) return Tr.T("لسه ما بدأتش", "Not started");
+            if (m < 1 && seconds >= 1) return Tr.T("أقل من دقيقة", "Under a minute");
+            if (m < 1) return touched ? Tr.T("مفيش وقت لسه", "No time yet") : Tr.T("لسه ما بدأتش", "Not started");     // touched: its files changed, but not in front of the user
             if (h == 0) return Tr.En ? m + " min" : Some(m, "دقيقة", "دقيقتين", "دقايق", "دقيقة");
             return Tr.En ? h + " h" + (m % 60 == 0 ? "" : " " + m % 60 + " min") : m % 60 == 0 ? Some(h, "ساعة", "ساعتين", "ساعات", "ساعة") : h + " س و " + m % 60 + " د";
         }

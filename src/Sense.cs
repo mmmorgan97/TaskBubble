@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace TaskBubble
@@ -13,7 +14,8 @@ namespace TaskBubble
     // One look at what the user is doing. Never stored; only a file inside a task's own folder is remembered.
     public class Seen
     {
-        public string Title = "", Exe = "", Folder;      // Folder: what an Explorer window is showing
+        public string Title = "", Exe = "", Folder;      // Folder: what an Explorer window is showing, or where a Claude conversation works
+        public string Home;                              // where that conversation was started
         public double Idle;                              // seconds without keyboard or mouse
         public bool Full, Battery;                       // something fills the screen / running on battery
     }
@@ -77,7 +79,14 @@ namespace TaskBubble
         {
             var all = tasks.ToList();
             if (all.Count == 0) return null;
-            if (!string.IsNullOrEmpty(s.Folder)) return ByPath(s.Folder, all, current, null);
+            if (!string.IsNullOrEmpty(s.Folder))
+            {
+                var at = ByPath(s.Folder, all, current, null);
+                if (string.IsNullOrEmpty(s.Home)) return at;
+                at = at ?? ByPath(s.Home, all, current, null);
+                if (at != null) at.Key = at.TaskId + "|talk";                // it moves between folders; still the same work
+                return at;
+            }
             string title = Plain(s.Title ?? "");
             if (title.Length < 3) return null;
             if (managers.Contains(s.Exe ?? ""))
@@ -141,6 +150,90 @@ namespace TaskBubble
         }
     }
 
+    // Work done through Claude: its window shows the name of the conversation, not of a file. Claude Code keeps every
+    // conversation in a file of its own, and only two things are taken from it: its name, and the folder it works in.
+    public class Talks
+    {
+        class Talk { public long Size; public string Title, Home, Now; }
+
+        readonly string root;
+        readonly Dictionary<string, Talk> known = new Dictionary<string, Talk>(StringComparer.OrdinalIgnoreCase);
+        string title; Talk last; DateTime lookedAt = DateTime.MinValue;
+
+        public Talks(string root) { this.root = root; }
+
+        public static string Place()
+        {
+            string d = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+            return Path.Combine(string.IsNullOrEmpty(d) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude") : d, "projects");
+        }
+
+        // fills in the folders when the window in front is a conversation that works on this computer
+        public void Fill(Seen s)
+        {
+            if (!string.Equals(s.Exe, "claude", StringComparison.OrdinalIgnoreCase)) return;
+            string t = Finder.Plain(s.Title ?? "");
+            foreach (string end in new[] { " — Claude", " - Claude" }) if (t.EndsWith(end, StringComparison.Ordinal)) t = t.Substring(0, t.Length - end.Length).Trim();
+            if (t.Length == 0 || t == "Claude") return;
+            if (t != title || (DateTime.UtcNow - lookedAt).TotalSeconds > 20) { title = t; last = Look(t); lookedAt = DateTime.UtcNow; }
+            if (last != null) { s.Folder = last.Now; s.Home = last.Home; }
+        }
+
+        Talk Look(string name)
+        {
+            if (!Directory.Exists(root)) return null;
+            var files = new List<FileInfo>();
+            foreach (string d in Directory.GetDirectories(root))
+                try { files.AddRange(new DirectoryInfo(d).GetFiles("*.jsonl")); } catch (Exception) { }
+            // two conversations of the same name: the one used last
+            foreach (var f in files.OrderByDescending(x => x.LastWriteTimeUtc).Take(60))
+            {
+                Talk k;
+                if (!known.TryGetValue(f.FullName, out k) || k.Size != f.Length)
+                {
+                    try { k = Read(f.FullName, k == null ? null : k.Home); } catch (IOException) { continue; } catch (UnauthorizedAccessException) { continue; }
+                    known[f.FullName] = k;
+                }
+                if (k.Now != null && k.Title == name) return k;
+            }
+            return null;
+        }
+
+        static readonly Regex name = new Regex(@"^\{""type"":""custom-title"",""customTitle"":(""(?:[^""\\]|\\.)*"")", RegexOptions.Multiline);
+        static readonly Regex place = new Regex(@"""cwd"":(""(?:[^""\\]|\\.)*""),""sessionId""");
+
+        static string Text(string json) { return new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<string>(json); }
+
+        static string Part(FileStream f, long from, long count)
+        {
+            var b = new byte[count]; int n = 0, r;
+            f.Position = from;
+            while (n < b.Length && (r = f.Read(b, n, b.Length - n)) > 0) n += r;
+            return Encoding.UTF8.GetString(b, 0, n);
+        }
+
+        // both are written again and again, so the end of the file is enough
+        static Talk Read(string path, string home)
+        {
+            using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                var k = new Talk { Size = f.Length };
+                for (long n = 256 * 1024; ; n *= 4)
+                {
+                    long take = Math.Min(n, k.Size);
+                    string s = Part(f, k.Size - take, take);
+                    var t = name.Matches(s); var p = place.Matches(s);
+                    if (t.Count > 0) k.Title = Finder.Plain(Text(t[t.Count - 1].Groups[1].Value));
+                    if (p.Count > 0) k.Now = Text(p[p.Count - 1].Groups[1].Value);
+                    if (k.Title != null && k.Now != null || take == k.Size || n >= 4096 * 1024) break;
+                }
+                k.Home = home;                                       // where it began never changes
+                if (home == null) { var h = place.Match(Part(f, 0, Math.Min(2048 * 1024, k.Size))); k.Home = h.Success ? Text(h.Groups[1].Value) : k.Now; }
+                return k;
+            }
+        }
+    }
+
     // Looks every two seconds, on its own thread, so a slow Explorer never makes the bubble stutter.
     public class Sense
     {
@@ -160,6 +253,7 @@ namespace TaskBubble
 
         string lastKey, lastFolder;
         uint lastPid; string lastExe = "";
+        readonly Talks talks = new Talks(Talks.Place());
 
         public Sense(Action<Seen> tell)
         {
@@ -210,6 +304,7 @@ namespace TaskBubble
                 if (key != lastKey) { lastFolder = ExplorerFolder(h, s.Title); lastKey = key; }
                 s.Folder = lastFolder;
             }
+            talks.Fill(s);
             return s;
         }
 

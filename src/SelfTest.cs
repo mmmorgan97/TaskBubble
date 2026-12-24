@@ -546,6 +546,31 @@ namespace TaskBubble
             c.Stop();
         }
 
+        // work done through Claude: the window shows a conversation's name
+        static void Talking(string data, string dir)
+        {
+            dir = Path.GetFullPath(dir); string root = Path.Combine(dir, "projects"), a = Path.Combine(dir, "## A ! تقرير"), b = Path.Combine(dir, "B"), sub = Path.Combine(a, "نهائي");
+            foreach (string d in new[] { root + "\\one", root + "\\two", a, b, sub }) Directory.CreateDirectory(d);
+            var js = new System.Web.Script.Serialization.JavaScriptSerializer();
+            Func<string, string, string> talk = delegate(string t, string cwd) { return "{\"type\":\"user\",\"message\":{\"text\":\"" + new string('x', 300000) + " \\\"cwd\\\":\\\"C:\\\\no\\\"\",\"input\":{\"cwd\":\"C:\\\\no\"}},\"cwd\":" + js.Serialize(cwd) + ",\"sessionId\":\"s\"}\n{\"type\":\"custom-title\",\"customTitle\":" + js.Serialize(t) + ",\"sessionId\":\"s\"}\n"; };
+            string f1 = root + "\\one\\1.jsonl", f2 = root + "\\two\\2.jsonl", f3 = root + "\\two\\3.jsonl";
+            File.WriteAllText(f1, talk("old name", a) + talk("مراجعة \"تقرير\" 2026", sub)); File.WriteAllText(f2, talk("something else", Path.GetTempPath())); File.WriteAllText(f3, talk("letters", b) + talk("letters", dir));
+            var c = new Controller(data); c.Quiet = true; c.Store.Cat = false; c.AddFolders(new List<string> { a, b }); Wait(500);
+            TaskItem A = c.Store.Tasks[0], B = c.Store.Tasks[1]; var at = DateTime.UtcNow; var talks = new Talks(root);
+            Action<string, string, double, double> look = delegate(string title, string exe, double sec, double idle) { for (double q = 0; q < sec; q += 2) { at = at.AddSeconds(2); var s = new Seen { Title = title, Exe = exe, Idle = idle < 0 ? q : idle }; talks.Fill(s); c.Observe(s, at); } };
+            string front = "مراجعة \"تقرير\" 2026 — Claude";
+            look(front, "claude", 600, 0); Check("ten minutes in a conversation about the task are ten minutes", Math.Abs(A.Secs - 600) < 3 && B.Secs == 0);
+            double was = A.Secs; look("something else — Claude", "claude", 600, 0); look("Claude", "claude", 60, 0); look("old name — Claude", "claude", 60, 0); look(front, "firefox", 60, 0);
+            Check("other conversations, old names and browsers do not count", A.Secs == was && B.Secs == 0);
+            look(front, "claude", 1200, -1); look(front, "claude", 2, 0); Check("leaving it to work alone does not count", A.Secs - was <= 34);
+            foreach (Card k in Application.Current.Windows.OfType<Card>().ToList()) k.Close();      // "back after 20 minutes"
+            look("letters — Claude", "claude", 60, 0); Check("a conversation that moved elsewhere counts for where it began, and its task becomes the main one", Math.Abs(B.Secs - 60) < 3 && c.Store.Current() == B);
+            File.AppendAllText(f1, talk("renamed", a)); talks = new Talks(root); was = A.Secs; look("renamed — Claude", "claude", 20, 0); Check("a new name is found", Math.Abs(A.Secs - was - 20) < 3);
+            using (new FileStream(f1, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) { talks = new Talks(root); was = A.Secs; look("renamed — Claude", "claude", 20, 0); Check("while Claude is writing to it", A.Secs > was); }
+            var none = new Seen { Title = front, Exe = "claude" }; new Talks(Path.Combine(dir, "not there")).Fill(none); Check("without Claude Code nothing happens", none.Folder == null);
+            c.Stop();
+        }
+
         // a task that is one file
         static void OneFile(string data, string dir)
         {
@@ -933,7 +958,7 @@ namespace TaskBubble
                 Check("the first work on it is its start", A.Started != null && Math.Abs((A.Started.Value - DateTime.UtcNow.Date.AddDays(-2).AddHours(10)).TotalSeconds) < 5);
                 c.Store.Auto = false; string cur = c.Store.CurrentId; look("two letter - Word", 1800, 0); Check("hours are counted when following is off, and nothing switches", Math.Abs(B.Secs - 1800) < 3 && c.Store.CurrentId == cur); c.Store.Auto = true;
                 at = at.AddDays(1); look("x", 10, 0); look("two letter - Word", 5400, 0);
-                Check("hours really worked, never days", Ar.Worked(20) == "لسه ما بدأتش" && Ar.Worked(660) == "11 دقيقة" && Ar.Worked(7200) == "ساعتين" && Ar.Worked(8040) == "2 س و 14 د" && Ar.Worked(30 * 3600) == "30 ساعة");
+                Check("hours really worked, never days", Ar.Worked(0) == "لسه ما بدأتش" && Ar.Worked(0, true) == "مفيش وقت لسه" && Ar.Worked(20) == "أقل من دقيقة" && Ar.Worked(660) == "11 دقيقة" && Ar.Worked(7200) == "ساعتين" && Ar.Worked(8040) == "2 س و 14 د" && Ar.Worked(30 * 3600) == "30 ساعة");
                 Run(c, 1, Away); string was2 = c.MainBubble.Label.Key; c.Store.Current().Secs += 600; Run(c, 1, Away); Check("the bubble shows the time worked, and it moves on", was2.Contains(Ar.Worked(c.Store.Current().Secs - 600)) && c.MainBubble.Label.Key.Contains(Ar.Worked(c.Store.Current().Secs))); c.Store.Current().Secs -= 600;
                 Check("each day has its own hours", c.Work.Days.Count == 2 && Math.Abs(c.Work.Days[1].Total() - 5400) < 3 && Math.Abs(c.Work.Days[0].Total() - 5554) < 40);
                 Check("the sheet appeared by itself", File.Exists(c.SheetPath));
@@ -1110,6 +1135,8 @@ namespace TaskBubble
                 else if (part == "steps") Steps(data);
                 else if (part == "readme") Readme(data, dir);
                 else if (part == "onefile") OneFile(data, dir);
+                else if (part == "talking") Talking(data, dir);
+                else if (part == "look") { var k = new Talks(Talks.Place()); var w = System.Diagnostics.Stopwatch.StartNew(); foreach (string q in File.ReadAllLines(Path.Combine(dir, "titles.txt"))) { var s = new Seen { Title = q, Exe = "claude" }; w.Restart(); k.Fill(s); log.WriteLine(w.ElapsedMilliseconds + " ms | " + q + " | now " + s.Folder + " | home " + s.Home); } }
                 else if (part == "english") English(data, dir);
                 else if (part == "senses") Senses(data, dir);
                 else if (part == "extras") Extras(data, dir);

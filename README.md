@@ -11,7 +11,7 @@ A soap bubble that floats on your Windows desktop with the task you are on writt
 - **Your current task is always in view.** The other tasks are small bubbles around it. Point at the big one and they all grow; click one to make it the main task.
 - **Each task can have a folder, or a single file of any type.** The bubble shows the last file that changed there, and keeps a list of what was added, changed or renamed.
 - **It follows your work.** Open a task's file, or a file from its folder, and that task becomes the main one.
-- **It counts real working time.** Only time on a task's file, or on files from its folder, counts. If you leave the computer for three minutes or more, none of that time is counted.
+- **It counts real working time.** Only time on a task's file, or on files from its folder, counts. Working on that folder through the Claude app counts too, while you are at the computer. If you leave the computer for three minutes or more, none of that time is counted.
 - **It keeps an Excel log.** `Work log.xlsx` lists finished tasks (start, end, actual time) and the hours worked each day. You can colour it or add your own columns; they are kept.
 - **It reminds you where you stopped** when you come back after a break.
 - **Add a task from Windows:** right-click any folder or file and choose *Add task* (on Windows 11, under *Show more options*).
@@ -30,7 +30,7 @@ Right-click the bubble for the menu and the settings.
 
 ## Privacy
 
-There is no network code in the program, and nothing leaves your computer. To know which task you are on, it looks at the title of the window in front every two seconds. It remembers only files that are inside a task's own folder.
+There is no network code in the program, and nothing leaves your computer. To know which task you are on, it looks at the title of the window in front every two seconds. It remembers only files that are inside a task's own folder. If the window in front is the Claude app, it also reads that conversation's name and folder from the files Claude Code keeps on your computer (`.claude\projects`), and nothing else in them.
 
 ## Build it yourself
 
