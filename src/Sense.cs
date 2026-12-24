@@ -31,6 +31,8 @@ namespace TaskBubble
         // file managers that show only the folder's name in their title
         static readonly HashSet<string> managers = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "rustyfiles", "files", "dopus", "doublecmd", "onecommander" };
 
+        public static bool ShowsFiles(string exe) { return managers.Contains(exe) || string.Equals(exe, "explorer", StringComparison.OrdinalIgnoreCase); }
+
         static readonly char[] notInNames = Path.GetInvalidFileNameChars();
 
         // a message can have the same subject as a file

@@ -141,6 +141,7 @@ namespace TaskBubble
                     if (!resting) { Go(Mood.Watch); break; }
                     Dir = bx > X ? 1 : -1;
                     double goal = bx - Dir * gap, d = goal - X;
+                    if (goal < area.Left + 38 * S || goal > area.Right - 38 * S) { wait = 0.5; Go(Mood.Leave); break; }      // no room on this side: it comes up again on the other
                     if (Math.Abs(d) < 3 * S) { Go(Sleepy ? Mood.Nap : Mood.Crouch); break; }
                     double go = Math.Sign(d) * Math.Min(Math.Abs(d), Speed * S * dt);
                     X += go; stride += Math.Abs(go) / S * 0.17;

@@ -98,14 +98,16 @@ namespace TaskBubble
             var c = new Controller(data);
             c.Sync(); Run(c, 1, Away);
             Check("starts empty with one big bubble", c.MainBubble == c.EmptyB && c.EmptyB.D > 100);
-            c = Sample(data);
+            c = Sample(data); c.Store.Polite = false;          // the way it is when it may be pointed at
             Run(c, 2, Away);
             var first = c.MainBubble;
             Check("current is big, others small", first.D > 93 * c.S && c.ById.Values.Where(b => b != first).All(b => b.D > 20 * c.S && b.D < 45 * c.S));
             Check("closed: add bubble hidden", c.AddB.D < 5);
 
-            Run(c, 0.1, new SD.Point(At(first).X - 3, At(first).Y)); Run(c, 1.2, At(first));
-            Check("mouse on the big one opens all", c.Expanded && c.ById.Values.All(b => b.D > 80 * c.S) && c.AddB.D > 22 * c.S && c.AddB.D < 40 * c.S);
+            Run(c, 0.1, new SD.Point(At(first).X - 3, At(first).Y)); Run(c, 1.5, At(first));
+            Check("passing over it or stopping for a moment does nothing", !c.Expanded && first.D < 104 * c.S && c.ById.Values.Where(b => b != first).All(b => b.D < 45 * c.S));
+            Run(c, 1.6, At(first));
+            Check("mouse on the big one for two seconds opens all", c.Expanded && c.ById.Values.All(b => b.D > 80 * c.S) && c.AddB.D > 22 * c.S && c.AddB.D < 40 * c.S);
             Run(c, 0.4, At(c.AddB)); Check("the small plus can be pointed at", c.Hovered == c.AddB); Run(c, 0.4, At(first));
             var target = c.ById[c.Store.Tasks[4].Id];
             Run(c, 1, At(target));
@@ -114,7 +116,7 @@ namespace TaskBubble
             Run(c, 2, Away);
             Check("closes when the mouse leaves", !c.Expanded && target.D < 45 * c.S);
 
-            Run(c, 0.1, new SD.Point(At(first).X - 3, At(first).Y)); Run(c, 1, At(first));
+            Run(c, 0.1, new SD.Point(At(first).X - 3, At(first).Y)); Run(c, 2.4, At(first));
             c.Click(target, 0);
             Run(c, 2, Away);
             Check("click makes it the big one", c.MainBubble == target && target.D > 93 * c.S && first.D < 45 * c.S);
@@ -245,8 +247,9 @@ namespace TaskBubble
             double hx = c.AX, hy = c.AY; Run(c, 30, Away);
             Check("told to stay, it stays", Math.Abs(c.AX - hx) < 40 && Math.Abs(c.AY - hy) < 40);
             // caught in the middle of a jump
+            c.Store.Polite = false;
             c.Store.Motion = 0; c.AY -= 200 * c.S; c.Throw(0, 0); Run(c, 1.0, Away);
-            for (int i = 0; i < 40; i++) Run(c, 0.03, new SD.Point((int)c.AX + i % 2 * 2, (int)c.AY));
+            for (int i = 0; i < 80; i++) Run(c, 0.03, new SD.Point((int)c.AX + i % 2 * 2, (int)c.AY));
             Check("caught before it came to rest", c.Now == Controller.Phase.Fall);
             Check("a moving mouse can catch it while bouncing", c.Expanded);
             double fy = c.AY; Run(c, 1, new SD.Point((int)c.AX, (int)c.AY));
@@ -544,6 +547,151 @@ namespace TaskBubble
             Check("a whole drive keeps its slash", c.Store.Tasks.Last().Folder == "D:\\" && c.Store.Tasks.Last().Title.StartsWith("D:"));
             Check("command line for Windows", Shell.MenuCommand(@"E:\a b\x.exe") == "\"E:\\a b\\x.exe\" --add \"%1\"");
             c.Stop();
+        }
+
+        // it keeps clear of the place where the work is, waits when it is wanted, and stays put with Ctrl
+        static void AtWork(string data)
+        {
+            var c = Sample(data); c.Quiet = true; var a = c.Area(); double S = c.S, R = Controller.MainD / 2 * S; uint stamp = 1; Rect? caret = null; bool files = false;
+            c.Desk.Caret = delegate { return caret; };
+            Action<SD.Point, bool, bool, bool> step = delegate(SD.Point m, bool down, bool ctrl, bool key) { if (key) stamp++; now += 0.03; c.Desk.Feed(now, m, down, ctrl, stamp, delegate { return c.ById.Values.Any(b => b.Hit(m.X, m.Y, 4 * S)); }, delegate { return c.ById.Values.Any(b => b.Hit(m.X, m.Y, 8 * S)); }, delegate { return files; }); c.Frame(now, 0.03, m, down); };
+            Action<SD.Point> click = delegate(SD.Point m) { stamp++; step(m, true, false, false); step(m, true, false, false); step(m, false, false, false); };
+            Func<SD.Point, double> gap = delegate(SD.Point m) { return c.ById.Values.Min(b => Math.Sqrt(Math.Pow(b.X - m.X, 2) + Math.Pow(b.Y - m.Y, 2)) - b.D / 2); };
+            var mid = new SD.Point((int)(a.Left + a.Width / 2), (int)(a.Top + a.Height / 2)); double worst;
+
+            // floating right where the user clicks
+            c.Store.Cat = false; Run(c, 3, Away); c.AX = mid.X + 90 * S; c.AY = mid.Y - 60 * S; c.Lift(0, 0); Run(c, 3.5, Away); c.AX = mid.X + 90 * S; c.AY = mid.Y - 60 * S;
+            foreach (var b in c.ById.Values) { b.X = c.AX; b.Y = c.AY; }
+            var hand = new SD.Point(mid.X, mid.Y); click(hand); double took = 0; while (took < 10 && gap(hand) < 90 * S) { step(hand, false, false, false); took += 0.03; }
+            log.WriteLine("INFO out of the way of a click after " + took.ToString("0.0") + " s"); Check("floating where the work is, it moves aside", took < 3);
+            worst = 1e9; double flew = 0; c.Store.Cat = true; for (int i = 0; i < 4000; i++) { if (i % 200 == 0) click(hand); step(hand, false, false, false); worst = Math.Min(worst, gap(hand)); flew = Math.Max(flew, a.Bottom - c.AY); }
+            log.WriteLine("INFO two minutes of work in the middle: nearest " + worst.ToString("0") + "px, flew " + flew.ToString("0") + "px high"); Check("two minutes of work: never in front of it, and it goes on playing", worst > 40 * S && flew > 250 * S);
+
+            // typing at the bottom of the screen, as in a chat
+            c.Desk.Clear(); c.Store.Cat = false; int n = 0; while (n++ < 6000 && c.Now != Controller.Phase.Rest) Run(c, 0.03, Away);
+            caret = new Rect(c.AX - 30, a.Bottom - 80 * S, 1, 20); var line = new SD.Point((int)c.AX - 30, (int)(a.Bottom - 70 * S)); var far = new SD.Point((int)a.Left + 5, (int)a.Top + 5);
+            for (int i = 0; i < 500; i++) { step(far, false, false, i % 6 == 0); if (i % 50 == 0) Wait(5); }
+            log.WriteLine("INFO typing next to it on the taskbar: " + gap(line).ToString("0") + "px away"); Check("typing at the bottom: it rolls away from the text", gap(line) > 150 * S && Math.Abs(c.AX - line.X) > 300 * S);
+            caret = null;
+
+            // moving the mouse about is not work, neither is the mouse resting
+            c.Desk.Clear(); for (int i = 0; i < 200; i++) step(new SD.Point(300 + i * 3, 300 + i % 40), false, false, true); for (int i = 0; i < 60; i++) step(new SD.Point(900, 339), false, false, false);
+            Check("moving the mouse is not work", !c.Desk.Working(now));
+
+            // chased by the mouse, all over the screen and into the corners
+            Action<double> put = delegate(double h) { c.Desk.Clear(); c.AX = mid.X; c.AY = h; c.Lift(0, 0); for (int i = 0; i < 130; i++) step(far, false, false, false); };
+            put(mid.Y); c.Store.Cat = true; double tx = mid.X - 500 * S, ty = mid.Y; int touch = 0, near = 0, all2 = 0; bool opened = false; var rn = new Random(7); double gx = tx, gy = ty;
+            for (int i = 0; i < 8000; i++)
+            {
+                if (i % 60 == 0) { bool hunt = rn.NextDouble() < 0.6; gx = hunt ? c.AX : a.Left + rn.NextDouble() * a.Width; gy = hunt ? c.AY : a.Top + rn.NextDouble() * a.Height; }
+                double dx = gx - tx, dy = gy - ty, d = Math.Sqrt(dx * dx + dy * dy) + 0.01, v = Math.Min(d, 450 * S * 0.03); tx += dx / d * v; ty += dy / d * v;
+                var m = new SD.Point((int)tx, (int)ty); step(m, false, false, false); all2++; if (c.MainBubble.Hit(tx, ty, 0)) touch++; if (gap(m) < 25 * S) near++; opened |= c.Expanded;
+            }
+            log.WriteLine("INFO chased for four minutes: under the mouse " + (100.0 * touch / all2).ToString("0.0") + "% of the time, any bubble within 25px " + (100.0 * near / all2).ToString("0.0") + "%");
+            Check("it and the mouse push each other away", touch < all2 * 0.02 && near < all2 * 0.06 && !opened);
+            // the mouse lies still in the corner where the bubble rests
+            c.Store.Cat = false; c.Desk.Clear(); c.AX = a.Right - R - 5; c.AY = a.Bottom - 2 * R; c.Throw(0, 0); Run(c, 5, Away); var corner = new SD.Point((int)(c.AX - 70 * S), (int)(a.Bottom - 30 * S)); double took2 = 0; for (int i = 0; i < 400; i++) { step(corner, false, false, false); if (gap(corner) < 80 * S) took2 = i * 0.03; }
+            log.WriteLine("INFO cornered on the taskbar: free after " + took2.ToString("0.0") + " s"); Check("cornered, it gets out over the mouse", took2 < 5);
+
+            // Ctrl, then the mouse goes for it
+            int caught = 0, still = 0, stays = 0, thrown = 0; c.Store.Cat = true;
+            for (int q = 0; q < 12; q++)
+            {
+                put(mid.Y); double ang = q * Math.PI / 6, x = c.AX + 330 * S * Math.Cos(ang), y = c.AY + 330 * S * Math.Sin(ang);
+                for (int i = 0; i < 8; i++) step(new SD.Point((int)x, (int)y), false, true, i == 0);
+                for (int i = 0; i < 60; i++) { double dx = c.AX - x, dy = c.AY - y, d = Math.Sqrt(dx * dx + dy * dy); if (d < 6) break; double v = Math.Min(d, 700 * S * 0.03); x += dx / d * v; y += dy / d * v; step(new SD.Point((int)x, (int)y), false, true, false); }
+                var m = new SD.Point((int)x, (int)y); if (c.MainBubble.Hit(x, y, 0)) caught++;
+                step(m, false, true, false); if (!c.Expanded) for (int i = 0; i < 4; i++) step(m, false, false, false); if (c.MainBubble.Hit(x, y, 0)) stays++;       // Ctrl let go on it
+                for (int i = 0; i < 25; i++) step(m, false, false, false); if (c.Expanded) still++;
+                c.Collapse(); c.Throw(900 * S, -500 * S); double fx = c.AX; for (int i = 0; i < 20; i++) step(m, false, true, false); if (Math.Abs(c.AX - fx) > 150 * S) thrown++;      // Ctrl still down
+            }
+            log.WriteLine("INFO with Ctrl, 12 times: reached " + caught + ", stayed after letting go " + stays + ", opened " + still + ", flew when thrown " + thrown); Check("Ctrl, and it can be caught, opened and thrown", caught == 12 && stays == 12 && still == 12 && thrown == 12);
+
+            // a file on its way to it
+            put(mid.Y); c.Store.Cat = false; files = true; double cx = c.AX - 400 * S, cy = c.AY; for (int i = 0; i < 40; i++) { double dx = c.AX - cx, dy = c.AY - cy, d = Math.Sqrt(dx * dx + dy * dy); if (d > 5) { double v = Math.Min(d, 700 * S * 0.03); cx += dx / d * v; cy += dy / d * v; } step(new SD.Point((int)cx, (int)cy), true, false, false); }
+            Check("a file being dragged reaches it", c.MainBubble.Hit(cx, cy, 0)); files = false; step(far, false, false, false);
+
+            // the icon next to the clock
+            c.TrayMenu(new Point(a.Right - 150, a.Bottom + 20)); Wait(400); var tm = Application.Current.Windows.OfType<MenuCard>().FirstOrDefault();
+            Check("its menu opens next to the icon, inside the screen", tm != null && (tm.Left + tm.ActualWidth) * S <= a.Right && (tm.Top + tm.ActualHeight) * S <= a.Bottom && (tm.Top + tm.ActualHeight) * S > a.Bottom - 40 * S && (tm.Left + tm.ActualWidth) * S > a.Right - 160 * S && tm.Top * S >= a.Top);
+            foreach (Card k in Application.Current.Windows.OfType<Card>().ToList()) k.Close();
+            var list = c.BuildTray(); Check("the tray menu has the main task's entries, the other tasks and the settings", list.Count(k => k.Text != null && k.Text.StartsWith("انقل على: ")) == Math.Min(8, c.Store.Open.Count() - 1) && list.Any(k => k.Text == "الإعدادات…") && list.Any(k => k.Text == "ضيف تاسك") && list.Last().Text == "اقفل");
+            var other = c.Store.Open.First(k => k != c.Store.Current()); c.Store.AskNote = false; list.First(k => k.Text == "انقل على: " + other.Title).Act(); Check("and switches", c.Store.Current() == other);
+
+            // Ctrl
+            put(mid.Y); c.Desk.Clear(); var at2 = new SD.Point((int)(c.AX + 100 * S), (int)c.AY); for (int i = 0; i < 12; i++) step(at2, false, true, true); double px = c.AX, py = c.AY; step(at2, true, true, true); step(at2, false, true, true); for (int i = 0; i < 100; i++) step(at2, false, true, true);
+            Check("Ctrl held: it stays exactly there, even next to a click", Math.Abs(c.AX - px) < 8 * S && Math.Abs(c.AY - py) < 8 * S);
+            var aside2 = new SD.Point((int)(c.AX + 170 * S), (int)c.AY); step(aside2, false, false, false); step(aside2, false, false, false); Check("let go beside it, it lives on", !c.Desk.Pinned);
+
+            // over it, a file or a click on it is not work elsewhere
+            c.Desk.Clear(); var on = new SD.Point((int)c.MainBubble.X, (int)c.MainBubble.Y); step(on, true, false, true); step(on, true, false, true); step(on, false, false, false); Check("a click on the bubble itself is not work", !c.Desk.Working(now));
+            c.Desk.Clear(); click(new SD.Point((int)c.AX + 60, (int)c.AY + 60)); for (int i = 0; i < 700; i++) step(far, false, false, false); Check("the place is free again after a while", !c.Desk.Working(now));
+            c.Stop();
+        }
+
+        // a video in a window: found by what keeps moving, and left alone
+        static void OnFilm(string data)
+        {
+            const int W = Motion.W * Motion.Sub, H = Motion.H * Motion.Sub; var rnd = new Random(5); var m = new Motion();
+            Action<int, Action<int[], int>> play = delegate(int n, Action<int[], int> draw) { for (int i = 0; i < n; i++) { var px = new int[W * H]; for (int k = 0; k < px.Length; k++) px[k] = 0xF0F0F0; draw(px, i); m.Add(px, null); } };
+            Action<int[], int, int, int, int, Func<int, int, int>> box = delegate(int[] px, int x, int y, int w, int h, Func<int, int, int> f) { for (int j = y; j < y + h; j++) for (int i = x; i < x + w; i++) px[j * W + i] = f(i, j); };
+            play(8, delegate(int[] px, int i) { box(px, 30, 24, 90, 51, delegate { return rnd.Next(0xFFFFFF); }); });
+            var f1 = m.Found(); log.WriteLine("INFO film found at " + string.Join(" ", f1));
+            Check("a playing video is found where it is", f1.Count == 1 && f1[0].X == 10 && f1[0].Y == 8 && f1[0].Width == 30 && f1[0].Height == 17);
+            m.Clear(); play(40, delegate(int[] px, int i) { if (i % 2 == 0) box(px, 50, 50, 1, 4, delegate { return 0; }); box(px, 180, 100, 9, 6, delegate { return rnd.Next(0xFFFFFF); }); box(px, 20, 30, i, 3, delegate { return 0; }); });
+            Check("a cursor, a clock and typing are not", m.Found().Count == 0);
+            m.Clear(); play(12, delegate(int[] px, int i) { if (i > 3 && i < 6) box(px, 0, 0, W, H, delegate { return rnd.Next(0xFFFFFF); }); }); Check("switching windows is not", m.Found().Count == 0);
+            m.Clear(); play(60, delegate(int[] px, int i) { box(px, 30, 24, 90, 51, delegate(int p, int q) { return i / 15 * 0x202020 + (p * 7 + q * 3) % 40; }); box(px, 60, 33, 27, 36, delegate { return rnd.Next(0xFFFFFF); }); });
+            var f2 = m.Found(); Check("someone talking in front of a still wall is", f2.Count == 1 && f2[0].X <= 20 && f2[0].X + f2[0].Width >= 29);
+            play(40, delegate(int[] px, int i) { }); Check("and is forgotten once it is gone", m.Found().Count == 0);
+            var scr = new SD.Rectangle(0, 0, 1920, 1080); var cov = Videos.Cover(scr, new List<Rect> { new Rect(300, 300, 200, 200) }); m.Clear();
+            for (int i = 0; i < 12; i++) { var px = new int[W * H]; for (int y = 31; y < 49; y++) for (int x = 31; x < 49; x++) px[y * W + x] = rnd.Next(0xFFFFFF); m.Add(px, cov); }
+            Check("the bubbles themselves are not", m.Found().Count == 0);
+
+            var c = Sample(data); c.Quiet = true; var a = c.Area(); double S = c.S, R = Controller.MainD / 2 * S;
+            Func<double> cover = delegate { double most = 0; foreach (var b in c.ById.Values) foreach (var f in c.Films) { double dx = Math.Max(0, Math.Max(f.Left - b.X, b.X - f.Right)), dy = Math.Max(0, Math.Max(f.Top - b.Y, b.Y - f.Bottom)); if (dx * dx + dy * dy < b.D * b.D / 4) most = Math.Max(most, b.D / 2 - Math.Sqrt(dx * dx + dy * dy)); } return most; };
+            Action<double> sec = delegate(double n) { for (double t = 0; t < n; t += 2) { Run(c, 2, Away); c.Observe(new Seen { Title = "film", Exe = "vlc" }, at0 = at0.AddSeconds(2)); } };
+            at0 = DateTime.UtcNow;
+            foreach (string where in new[] { "left", "right", "high", "middle" })
+            {
+                var film = where == "left" ? new Rect(a.Left, a.Top + 80, a.Width * 0.7, a.Height - 100) : where == "right" ? new Rect(a.Left + a.Width * 0.35, a.Top + 60, a.Width * 0.65, a.Height - 60) : where == "high" ? new Rect(a.Left, a.Top, a.Width, a.Height - 2 * R - 60 * S) : new Rect(a.Left + a.Width * 0.25, a.Top + 60, a.Width * 0.5, a.Height - 60);
+                c.Films = new List<Rect>(); c.AX = film.Left + film.Width / 2; c.AY = film.Top + film.Height / 2; c.Lift(0, 0); Run(c, 4, Away);
+                c.Films = new List<Rect> { film }; double took = 0, clear = -1; while (took < 30 && (clear < 0 || took - clear < 4)) { Run(c, 0.1, Away); took += 0.1; if (cover() > 0) clear = -1; else if (clear < 0) clear = took; }
+                double worst = 0, first = -1, up2 = 0, paws = 0; for (int i = 0; i < 2400; i++) { Run(c, 0.1, Away); if (i % 20 == 0) c.Observe(new Seen { Title = "film", Exe = "vlc" }, at0 = at0.AddSeconds(2)); worst = Math.Max(worst, cover()); up2 = Math.Max(up2, a.Bottom - c.AY);
+                    if (c.Cat.Visible) { if (first < 0) first = i / 10.0; if (c.Cat.X + 38 * S > film.Left && c.Cat.X - 38 * S < film.Right && film.Bottom > a.Bottom - 60 * S) paws++; } }
+                log.WriteLine(string.Format("INFO video {0}: off it after {1:0.0} s, then four minutes: at most {2:0.0}px over it, first cat after {3:0} s, flew {4:0}px high, cat over it {5}", where, clear, worst, first, up2, paws));
+                Check(where + ": it leaves the video and does not come back", clear > 0 && clear < 8 && worst < 5 * S && !c.Hushed);
+                Check(where + (where == "high" ? ": too little room to fly, it lies still" : ": beside it the cat comes and it flies"), where == "high" ? first < 0 && up2 < 2 * R + 60 * S : first >= 0 && first < 60 && up2 > 250 * S && paws == 0);
+            }
+            c.AX = c.Films[0].Left + c.Films[0].Width / 2; c.AY = a.Top + a.Height / 2; c.Throw(0, 0); Run(c, 2.4, Away); bool stayed = Math.Abs(c.AX - c.Films[0].Left - c.Films[0].Width / 2) < 40 * S; Run(c, 12, Away);
+            Check("put there by hand it is given a moment, then moves aside", stayed && cover() < 5 * S);
+            c.Films = new List<Rect> { new Rect(a.Left, a.Top, a.Width, a.Height) }; c.Observe(new Seen(), at0 = at0.AddSeconds(2)); bool hid = c.Hushed;
+            c.Wake(); c.Observe(new Seen(), at0 = at0.AddSeconds(2)); bool called = !c.Hushed; c.Films = new List<Rect>(); c.Observe(new Seen(), at0 = at0.AddSeconds(2));
+            c.Films = new List<Rect> { new Rect(a.Left, a.Top, a.Width, a.Height) }; c.Observe(new Seen(), at0 = at0.AddSeconds(2)); bool again = c.Hushed; c.Films = new List<Rect>(); c.Observe(new Seen(), at0 = at0.AddSeconds(2));
+            Check("a video over everything hides it, and it returns", hid && called && again && !c.Hushed);
+            c.Store.Shy = false; c.Films = new List<Rect> { new Rect(a.Left, a.Top, a.Width, a.Height) }; c.Observe(new Seen(), at0 = at0.AddSeconds(2)); Check("switched off, nothing changes", !c.Hushed); c.Store.Shy = true;
+            c.Films = new List<Rect>(); double up = 0; c.Now = Controller.Phase.Rest; for (int i = 0; i < 90; i++) { Run(c, 1, Away); up = Math.Max(up, a.Bottom - c.AY); } Check("afterwards the cat and the floating go on", up > 200 * S);
+            c.Stop();
+        }
+        static DateTime at0;
+
+        // a real window with moving pictures, for a few seconds
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint f);
+        static void LiveFilm(bool silent)
+        {
+            var names = Sound.Players(); var clockS = System.Diagnostics.Stopwatch.StartNew(); for (int i = 0; i < 20; i++) Sound.Players(); log.WriteLine("INFO playing sound: " + string.Join(", ", names) + "; asking takes " + (clockS.Elapsed.TotalMilliseconds / 20).ToString("0.0") + " ms");
+            List<Rect> got = null; var v = new Videos(delegate(List<Rect> l) { got = l; });
+            string me = System.Diagnostics.Process.GetCurrentProcess().ProcessName; v.Players = delegate { return new HashSet<string>(StringComparer.OrdinalIgnoreCase) { silent ? "someone else" : me }; }; var sc = System.Windows.Forms.Screen.PrimaryScreen.Bounds; v.Look(sc, new List<Rect>()); v.On = true;
+            const int w = 480, h = 270; var bmp = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null); var rnd = new Random();
+            var win = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowActivated = false, ShowInTaskbar = false, Topmost = true, Width = w, Height = h, Left = silent ? 800 : 200, Top = 150, Content = new System.Windows.Controls.Image { Source = bmp } };
+            win.Show(); var px = new int[w * h]; var clock = System.Diagnostics.Stopwatch.StartNew(); double seen = 0;
+            Wait(3000); bool before = got != null && got.Count > 0; bool awake = Videos.Playing();
+            SetThreadExecutionState(0x80000002); clock.Restart();
+            while (clock.Elapsed.TotalSeconds < 9) { int sh = rnd.Next(); for (int i = 0; i < px.Length; i++) px[i] = ((i % w / 40 + i / w / 40 + sh) * 7919 & 255) * 0x010101; bmp.WritePixels(new Int32Rect(0, 0, w, h), px, w * 4, 0); Wait(60); if (seen == 0 && got != null && got.Count > 0) seen = clock.Elapsed.TotalSeconds; }
+            SetThreadExecutionState(0x80000000); win.Close(); v.Stop();
+            log.WriteLine("INFO screen kept on by something else: " + awake + "; found after " + seen.ToString("0.0") + " s at " + (got == null ? "-" : string.Join(" ", got)) + ", really 200,150,480,270");
+            if (silent) { Check("a window that moves without a sound is not a video", got == null || got.Count == 0); return; }
+            Check("a real moving window is found", got != null && got.Any(f => Math.Abs(f.X - 200) < 32 && Math.Abs(f.Y - 150) < 32 && Math.Abs(f.Width - 480) < 64 && Math.Abs(f.Height - 270) < 64) && seen < 5 && !before);
         }
 
         // work done through Claude: the window shows a conversation's name
@@ -1136,6 +1284,11 @@ namespace TaskBubble
                 else if (part == "readme") Readme(data, dir);
                 else if (part == "onefile") OneFile(data, dir);
                 else if (part == "talking") Talking(data, dir);
+                else if (part == "film") OnFilm(data);
+                else if (part == "desk") AtWork(data);
+                else if (part == "livefilm") LiveFilm(false);
+                else if (part == "silentfilm") LiveFilm(true);
+                else if (part == "sound") { var w = new System.Media.SoundPlayer(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Media", "Alarm01.wav")); string who = System.Diagnostics.Process.GetCurrentProcess().ProcessName; bool was = Sound.Players().Contains(who); w.Play(); Wait(700); bool now2 = Sound.Players().Contains(who); w.Stop(); log.WriteLine("INFO others playing: " + string.Join(", ", Sound.Players())); Check("a program playing a sound is known by name", !was && now2); }
                 else if (part == "look") { var k = new Talks(Talks.Place()); var w = System.Diagnostics.Stopwatch.StartNew(); foreach (string q in File.ReadAllLines(Path.Combine(dir, "titles.txt"))) { var s = new Seen { Title = q, Exe = "claude" }; w.Restart(); k.Fill(s); log.WriteLine(w.ElapsedMilliseconds + " ms | " + q + " | now " + s.Folder + " | home " + s.Home); } }
                 else if (part == "english") English(data, dir);
                 else if (part == "senses") Senses(data, dir);

@@ -18,7 +18,7 @@ using WF = System.Windows.Forms;
 using SD = System.Drawing;
 
 [assembly: AssemblyTitle("TaskBubble")]
-[assembly: AssemblyVersion("8.3.0.0")]
+[assembly: AssemblyVersion("8.6.0.0")]
 
 namespace TaskBubble
 {
@@ -68,6 +68,8 @@ namespace TaskBubble
         public bool Sheet { get; set; }           // finished tasks and hours of work go to an Excel file
         public bool Resume { get; set; }          // "carry on" card after being away
         public bool Calm { get; set; }            // rests on battery
+        public bool Polite { get; set; }          // keeps away from the mouse and from typing; Ctrl holds it
+        public bool Shy { get; set; }             // keeps off videos playing in a window
         public bool Cinema { get; set; }          // hides while something fills the screen
         public bool Veil { get; set; }            // left out of screen sharing and screenshots
         public DateTime? LastSeen { get; set; }   // UTC, last time the user was at the computer
@@ -75,7 +77,7 @@ namespace TaskBubble
 
         private string file;
 
-        public Store() { Tasks = new List<TaskItem>(); AskNote = true; Cat = true; ShellMenu = true; Auto = Sheet = Resume = Calm = Cinema = Veil = true; }
+        public Store() { Tasks = new List<TaskItem>(); AskNote = true; Cat = true; ShellMenu = true; Auto = Sheet = Resume = Calm = Cinema = Polite = Shy = Veil = true; }
 
         public static Store Load(string file)
         {

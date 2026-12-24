@@ -153,13 +153,17 @@ namespace TaskBubble
         double avx, avy, phase, lastTime, hoverFor, awayFor, cursorIdle, calm = 1;
         double sinceThrow = 10, onFloor, offX, offY;
         public Phase Now = Phase.Air;          // natural cycle: float, sink and bounce, lie still, until the cat comes
+        double hopped = 9; WF.NotifyIcon tray;
         double airLeft = 9, airAge = 10, pull = 850;
         bool landed, sinking;                  // sinking: out of the air by itself, not thrown
         double sinkAge, sinkSpeed, sway;
         public readonly Cat Cat;
         public readonly Shade Shade;
         readonly List<Spray> sprays = new List<Spray>();
-        Sense sense;
+        Sense sense; Videos videos;
+        public readonly Desk Desk;
+        public List<Rect> Films = new List<Rect>();        // videos playing on the screen
+        bool Shy { get { return Store.Shy && Store.Motion == 0 && Films.Count > 0; } }
         public readonly WorkLog Work;
         public string SheetPath { get { return IOPath.Combine(dir, "Work log.xlsx"); } }
         public bool Calm, Hushed;             // resting to save power / hidden while something fills the screen
@@ -196,7 +200,7 @@ namespace TaskBubble
             AX = Store.HasPos ? Store.CenterX * S : wa.Right - 220 * S;
             AY = Store.HasPos ? Store.CenterY * S : wa.Top + wa.Height / 2.0;
             KeepInside();
-            Cat = new Cat(S); Shade = new Shade(S);
+            Desk = new Desk(S); Cat = new Cat(S); Shade = new Shade(S);
             Veil.On = Store.Veil; Tr.En = Store.English;
             AddB = Make("+"); EmptyB = Make(null);
             timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(30) };
@@ -217,7 +221,9 @@ namespace TaskBubble
             };
             sense = new Sense(delegate(Seen s) { ui.BeginInvoke(new Action(delegate { Observe(s, DateTime.UtcNow); })); });
             sense.Titles = Store.Auto || Store.Sheet;
+            videos = new Videos(delegate(List<Rect> l) { ui.BeginInvoke(new Action(delegate { Films = l; })); });
             if (Work.Dirty) WriteSheet(false);
+            ShowTray();
         }
 
         public Bubble MainBubble { get { var t = Store.Current(); return t == null ? EmptyB : ById[t.Id]; } }
@@ -317,6 +323,9 @@ namespace TaskBubble
             return res;
         }
 
+        // it and the mouse push each other away; with Ctrl it can be caught
+        public bool Repels { get { return Store.Polite && Store.Motion == 0 && Store.Open.Any(); } }
+
         // ---- one frame
         void Tick()
         {
@@ -329,6 +338,9 @@ namespace TaskBubble
             var want = TimeSpan.FromMilliseconds(off ? 300 : fast ? 15 : lazy ? 100 : 30);      // smooth when it moves, cheap when it rests
             if (timer.Interval != want) timer.Interval = want;
             if (off) return;
+            if (Repels) Desk.Feed(now, cur, WF.Control.MouseButtons != WF.MouseButtons.None, Desk.Ctrl(), Desk.LastInput(), delegate { return pressed != null || (DateTime.UtcNow - oleDrag).TotalMilliseconds < 400 || Desk.Ours(cur) || All.Any(b => b.Hit(cur.X, cur.Y, 4 * S)); },
+                delegate { return All.Any(b => b.Hit(cur.X, cur.Y, 8 * S)); }, delegate { return Desk.Files(cur); });
+            else if (Desk.Pinned) Desk.Clear();
             Frame(now, dt, cur, WF.Control.MouseButtons != WF.MouseButtons.None);
         }
 
@@ -340,14 +352,15 @@ namespace TaskBubble
             cursorIdle = moved > 1 ? 0 : cursorIdle + dt;
 
             Hover(cur, dt, button);
+            Settle();
             MoveAnchor(now, dt, cur);
-            bool still = Now == Phase.Rest && !Frozen && !dragging && Store.Motion == 0 && Store.Cat;
-            if (!Store.Cat || Store.Motion != 0) Cat.Dismiss();
+            bool still = Now == Phase.Rest && !Frozen && !dragging && Store.Motion == 0 && Store.Cat && !tight;
+            if (!Store.Cat || Store.Motion != 0 || tight || Shy && (Cat.X < home.Left + 38 * S || Cat.X > home.Right - 38 * S)) Cat.Dismiss();      // it does not sit on the video either
             Cat.Sleepy = Calm;
-            Cat.Falling = Now == Phase.Fall && sinking && !Frozen && !dragging && Store.Motion == 0 && Store.Cat && !Calm;
+            Cat.Falling = Now == Phase.Fall && sinking && !Frozen && !dragging && Store.Motion == 0 && Store.Cat && !Calm && !tight;
             Cat.Bounced = landed;
             Cat.Stroke(!button && cursorIdle < 0.4 && Cat.Under(cur.X, cur.Y, Area().Bottom), dt);
-            int blow = Cat.Step(dt, AX, AY, MainD / 2 * S, still, Area());
+            int blow = Cat.Step(dt, AX, AY, MainD / 2 * S, still, home);
             if (blow != 0) Struck(blow);
             if (!Quiet) Cat.Show(Area().Bottom);
             Targets(now);
@@ -398,6 +411,8 @@ namespace TaskBubble
             }
         }
 
+        public const double HoverWait = 2;         // seconds the mouse stands on it before it opens
+
         void Hover(SD.Point cur, double dt, bool button)
         {
             bool ole = (DateTime.UtcNow - oleDrag).TotalMilliseconds < 400;
@@ -409,13 +424,14 @@ namespace TaskBubble
             {
                 var was = Hovered;
                 Hovered = All.Where(b => b.Hit(cur.X, cur.Y, 0)).OrderBy(b => (cur.X - b.X) * (cur.X - b.X) + (cur.Y - b.Y) * (cur.Y - b.Y)).FirstOrDefault();
-                if (Hovered != null && Hovered != was) Hovered.Energy = Math.Max(Hovered.Energy, 0.6);
+                if (Expanded && Hovered != null && Hovered != was) Hovered.Energy = Math.Max(Hovered.Energy, 0.6);
             }
             if (!Expanded)
             {
+                if (Repels && !Desk.Pinned && !ole) { hoverFor = 0; return; }
                 // only when the mouse came to the bubble, not when the bubble floated under a resting mouse
                 if (Hovered != null && (cursorIdle < 0.5 || hoverFor > 0) && (!button || ole)) hoverFor += dt; else hoverFor = 0;
-                if (hoverFor > 0.16) Expand();
+                if (hoverFor > (ole ? 0.16 : Repels ? 0.35 : HoverWait)) Expand();          // a file being dragged needs the small ones at once
             }
             else
             {
@@ -450,7 +466,7 @@ namespace TaskBubble
             double v = Math.Sqrt(vx * vx + vy * vy), max = 2600 * S, k = v > max ? max / v : 1;
             avx = vx * k; avy = vy * k;
             Now = Phase.Fall; pull = 850; landed = true; sinking = false;        // out of the hand it behaves like a ball
-            sinceThrow = 0; calm = 1; Hovered = null; hoverFor = 0;
+            Desk.Release(); sinceThrow = 0; calm = 1; Hovered = null; hoverFor = 0;
             foreach (var x in All) x.Energy = 1;
         }
 
@@ -468,13 +484,37 @@ namespace TaskBubble
             bool frozen = Frozen;
             double dx = AX - cur.X, dy = AY - cur.Y, dist = Math.Sqrt(dx * dx + dy * dy) + 1;
             // someone is coming to grab it: slow motion
-            bool coming = sinceThrow > 1.5 && cursorIdle < 0.4 && dist < (MainD / 2 + 110) * S;
+            bool coming = (!Repels || Desk.Pinned) && sinceThrow > 1.5 && cursorIdle < 0.4 && dist < (MainD / 2 + 110) * S;
             calm += ((coming ? 0.35 : 1) - calm) * Math.Min(1, dt * 7);
 
             Rect a = Area();
             double r = MainD / 2 * S, t = now + phase, wx = 0, wy = 0;
             bool free = Store.Motion == 0;
+            if (Shy && !tight) a = home;
             airAge += dt;
+            // on a video: down to the taskbar and out to its side. Beside it life goes on, as if the screen ended where the video begins.
+            double to = AX; bool go = false;
+            if (tight && !frozen)
+            {
+                airLeft = 0;
+                to = Math.Max(home.Left + r, Math.Min(home.Right - r, AX)); go = Math.Abs(to - AX) > 2 * S;
+                if (go && Now == Phase.Rest) { Now = Phase.Fall; pull = 850; landed = true; sinking = false; }
+            }
+            // in the way of the work: off to the side
+            Point clear = new Point(); bool aside = false, quick = false; hopped += dt;
+            if (free && !tight && !frozen && sinceThrow > 1.2)
+            {
+                bool level = Now != Phase.Air, can = Desk.Aside(now, AX, AY, a, r, level, out clear);
+                // the only way out leads past the mouse: up and over it
+                if (level && hopped > 1.5 && Desk.Spots(now).Any(p => p.RX < 201 * S && p.At(AX, AY, 0) < 0.95 && (!can || (p.X - AX) * (clear.X - AX) > 0)))
+                {
+                    hopped = 0; can = false;
+                    Lift((a.Left + a.Width / 2 > AX ? 1 : -1) * 60 * S, -520 * S);
+                }
+                if (!can) { }
+                else if (Now == Phase.Air) aside = true;
+                else { quick = true; to = clear.X; go = Math.Abs(to - AX) > 2 * S; if (go && Now == Phase.Rest) { Now = Phase.Fall; pull = 850; landed = true; sinking = false; } }
+            }
             if (free && Now == Phase.Air && !frozen && (airLeft -= dt) <= 0) 
             {
                 // a little different every time: slower or quicker, straighter or swaying, softer or bouncier
@@ -491,6 +531,19 @@ namespace TaskBubble
                 wx += Math.Max(0, 1 - (AX - a.Left) / edge) * 110 * S - Math.Max(0, 1 - (a.Right - AX) / edge) * 110 * S;
                 wy += Math.Max(0, 1 - (AY - a.Top) / edge) * 110 * S - Math.Max(0, 1 - (a.Bottom - AY) / edge) * 110 * S;
                 if (cursorIdle > 1.2 && dist < r + 60 * S) { wx += dx / dist * 46 * S; wy += dy / dist * 46 * S; }   // a resting mouse: float off politely
+            }
+            if (free && Now == Phase.Air)
+            {
+                foreach (var p in Desk.Spots(now))        // and it does not drift back there
+                {
+                    double at = p.At(AX, AY, 0), ex = AX - p.X, ey = AY - p.Y, el = Math.Sqrt(ex * ex + ey * ey) + 1;
+                    if (at < 1.35) { wx += ex / el * (1.35 - at) * 200 * S; wy += ey / el * (1.35 - at) * 200 * S; }
+                }
+                if (aside)
+                {
+                    double ex = clear.X - AX, ey = clear.Y - AY, el = Math.Sqrt(ex * ex + ey * ey) + 0.01, v = Math.Min(750 * S, 80 * S + el * 5);
+                    wx = ex / el * v; wy = ey / el * v;
+                }
             }
             else if (!free) { wx = Math.Cos(t * 0.55) * 4 * S; wy = Math.Cos(t * 0.93) * 8 * S; }
 
@@ -509,15 +562,18 @@ namespace TaskBubble
                     double ease = Math.Min(1, sinkAge / 2.4); ease = ease * ease * (3 - 2 * ease);
                     double side = Math.Max(0, 1 - (AX - a.Left) / (r + 90 * S)) - Math.Max(0, 1 - (a.Right - AX) / (r + 90 * S));
                     fx = ((Math.Sin(sinkAge * 1.7 + phase) * sway + side * 110) * S - avx) * 1.5;
-                    fy = (sinkSpeed * ease * (1 + 0.18 * Math.Sin(sinkAge * 2.6)) * S - avy) * 2.2;
+                    fy = (sinkSpeed * (tight ? 1.7 : 1) * ease * (1 + 0.18 * Math.Sin(sinkAge * 2.6)) * S - avy) * 2.2;
                 }
                 else if (free && Now != Phase.Air)
                 {
                     // sinking out of the air it is held back like a real bubble; after the first touch it bounces freely
-                    fx = -avx * 0.22; fy = pull * S - avy * (landed ? 0.06 : 1.1);
+                    fx = -avx * 0.22; fy = pull * S - avy * (landed ? tight ? 1.6 : 0.06 : 1.1);      // beside a video it settles without much bouncing
                     if (onFloor > 0.12) fx -= avx * 2.6;
                 }
-                else { double follow = airAge < 3.5 || sinceThrow < 3 ? 0.9 : 1.6; fx = (wx - avx) * follow; fy = (wy - avy) * follow; }
+                else { double follow = aside ? 7 : airAge < 3.5 || sinceThrow < 3 ? 0.9 : 1.6; fx = (wx - avx) * follow; fy = (wy - avy) * follow; }
+
+                if (go && quick && Now == Phase.Fall) fx = (Math.Sign(to - AX) * Math.Min(700 * S, 80 * S + Math.Abs(to - AX) * 5) - avx) * 8;
+                else if (go && Now == Phase.Fall) fx = (Math.Sign(to - AX) * Math.Min(300 * S, 30 * S + Math.Abs(to - AX) * 2) - avx) * 4;
 
                 // pressing into an edge squeezes the bubble, and the skin pushes it back out
                 double left = Math.Max(0, a.Left + r - AX), right = Math.Max(0, AX - (a.Right - r));
@@ -541,7 +597,38 @@ namespace TaskBubble
             main.Squash = Math.Max(-0.27, Math.Min(0.27, sqy - sqx));
         }
 
-        bool Frozen { get { return Expanded || modal || card != null || pressed != null || hoverFor > 0; } }
+        // The part of the screen beside the videos where it goes on living: 2. Too small for flying, only for lying on the taskbar: 1. None: 0.
+        int Space(Rect a, out Rect room)
+        {
+            double r = MainD / 2 * S, m = 18 * S, at = AX; room = a;
+            foreach (bool wide in new[] { true, false })
+            {
+                double high = wide ? 330 * S : 2 * r; var free = new List<Point> { new Point(a.Left, a.Right) };       // from, to
+                var near = Films.Where(f => f.Bottom > a.Top && f.Top < a.Bottom && f.Right > a.Left && f.Left < a.Right).ToList();
+                foreach (var f in near)
+                    if (a.Bottom - f.Bottom - m < high) free = free.SelectMany(p => new[] { new Point(p.X, Math.Min(p.Y, f.Left - m)), new Point(Math.Max(p.X, f.Right + m), p.Y) }).Where(p => p.Y > p.X).ToList();
+                free = free.Where(p => p.Y - p.X >= (wide ? 460 * S : 2 * r)).ToList();
+                if (free.Count == 0) continue;
+                var one = free.OrderBy(p => Math.Max(0, Math.Max(p.X + r - at, at - p.Y + r))).First();
+                double top = a.Top; foreach (var f in near) if (f.Right + m > one.X && f.Left - m < one.Y && a.Bottom - f.Bottom - m >= high) top = Math.Max(top, f.Bottom + m);
+                room = new Rect(one.X, top, one.Y - one.X, a.Bottom - top);
+                return wide ? 2 : 1;
+            }
+            return 0;
+        }
+
+        Rect home; bool tight;             // where it may be now / no flying and no cat: a video needs the room, or it is still on its way out of one
+        void Settle()
+        {
+            home = Area(); tight = false;
+            if (!Shy || dragging || sinceThrow <= 3) return;
+            double r = MainD / 2 * S * 0.68; Rect room; int fit = Space(home, out room);
+            if (fit == 0) { tight = true; return; }
+            home = room;
+            tight = fit == 1 || AX < room.Left + r || AX > room.Right - r || AY < room.Top + r;
+        }
+
+        bool Frozen { get { return Expanded || modal || card != null || pressed != null || hoverFor > 0.35 || Desk.Pinned; } }     // a mouse just passing over does not stop it
 
         void Struck(int dir)
         {
@@ -617,6 +704,7 @@ namespace TaskBubble
             double crowd = Math.Sqrt(loose.Count), k = Math.Min(1, dt * 3);
             foreach (var b in loose)
             {
+                if (Desk.Pinned) { double slow = Math.Exp(-dt * 14); b.VX *= slow; b.VY *= slow; continue; }
                 double m = b.Mood * 40, dx = b.X - main.X, dy = b.Y - main.Y, dist = Math.Sqrt(dx * dx + dy * dy);
                 if (dist < 1) { dx = Math.Cos(m); dy = Math.Sin(m); dist = 1; }
                 double ux = dx / dist, uy = dy / dist;
@@ -646,10 +734,25 @@ namespace TaskBubble
                     if (od < room) { double off = (room - od) * 6 + Math.Max(0, room - 10 * S - od) * 14; wx += ox / od * off; wy += oy / od * off; }     // firmer once they touch
                 }
                 if (!boxed && dist < near + 10 * S && b.Y + b.D / 2 > a.Bottom - 26 * S) { wx += (dx < 0 ? -1 : 1) * (70 * S + 9 * Math.Max(0, near - 8 * S - dist)); wy -= 55 * S; }      // never wedged between the big one and the taskbar
+                bool film = false;
+                if (Shy) foreach (var f in Films)
+                {
+                    double g = b.D / 2 + 20 * S, l = b.X - (f.Left - g), q = f.Right + g - b.X, t = b.Y - (f.Top - g), u = f.Bottom + g - b.Y;
+                    if (l <= 0 || q <= 0 || t <= 0 || u <= 0) continue;
+                    film = true;
+                    // out on the side where the big one is
+                    if (main.X < f.Left) wx = -Math.Min(260 * S, 40 * S + l * 8); else if (main.X > f.Right) wx = Math.Min(260 * S, 40 * S + q * 8);
+                    else if (main.Y > f.Bottom) wy = Math.Min(260 * S, 40 * S + u * 8);
+                }
+                foreach (var p in Desk.Spots(now))
+                {
+                    double at = p.At(b.X, b.Y, 40 * S), ex = b.X - p.X, ey = b.Y - p.Y, el = Math.Sqrt(ex * ex + ey * ey) + 1;
+                    if (at < 1) { film = true; wx = wx * 0.4 + ex / el * (60 + 520 * (1 - at)) * S; wy = wy * 0.4 + ey / el * (60 + 520 * (1 - at)) * S; }
+                }
                 double e = b.D / 2 + 16 * S;                                                          // light: it hardly touches the edges
                 wx += Math.Max(0, a.Left + e - b.X) * 4 - Math.Max(0, b.X - (a.Right - e)) * 4;
                 wy += Math.Max(0, a.Top + e - b.Y) * 4 - Math.Max(0, b.Y - (a.Bottom - e)) * 4;
-                double kk = boxed || dist < near ? Math.Min(1, dt * 9) : k;
+                double kk = film || boxed || dist < near ? Math.Min(1, dt * 9) : k;
                 b.VX += (wx - b.VX) * kk; b.VY += (wy - b.VY) * kk;
             }
         }
@@ -736,6 +839,8 @@ namespace TaskBubble
         public void Stop()
         {
             if (sense != null) sense.Stop();
+            if (videos != null) videos.Stop();
+            if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
             foreach (var w in Watches.Values) w.Dispose();
             foreach (string id in Watches.Keys) Logs[id].Save();
             Watches.Clear();
@@ -908,8 +1013,14 @@ namespace TaskBubble
             double gap = lookAt == DateTime.MinValue ? 0 : Math.Max(0, (now - lookAt).TotalSeconds), step = Math.Min(5, gap);
             lookAt = now; looks++;
             Calm = Store.Calm && s.Battery || s.Idle > 300;
-            if (!s.Full) overruled = false;
-            Hush(s.Full && Store.Cinema && !overruled);
+            Rect spot; bool full = s.Full && Store.Cinema || Shy && Space(Area(), out spot) == 0;       // a video over nearly everything is as good as full screen
+            if (!full) overruled = false;
+            Hush(full && !overruled);
+            if (videos != null)
+            {
+                videos.On = Store.Shy && Store.Motion == 0 && !locked && !s.Full;
+                videos.Look(WF.Screen.FromPoint(new SD.Point((int)AX, (int)AY)).Bounds, Hushed ? new List<Rect>() : All.Where(b => b.D > 4).Select(b => new Rect(b.X - b.D * 0.7, b.Y - b.D * 0.7, b.D * 1.4, b.D * 1.4)).ToList());
+            }
 
             // time without a touch waits: short, it was reading; longer, nobody was working and none of it counts
             if (held > 0)
@@ -925,7 +1036,7 @@ namespace TaskBubble
             else if (s.Idle < ReadFor) Working(m, step, s.Idle, now);
 
             // away: no keyboard or mouse, or the computer slept. Watching a film is not away.
-            away = s.Full ? 0 : Math.Max(away, Math.Max(s.Idle, gap > 120 ? gap : 0));
+            away = s.Full || Films.Count > 0 ? 0 : Math.Max(away, Math.Max(s.Idle, gap > 120 ? gap : 0));
             bool here = s.Idle < 20 && !locked;
             if (here)
             {
@@ -1022,7 +1133,7 @@ namespace TaskBubble
         {
             var t = Store.Current();
             if (!Store.Resume || t == null) { waiting = null; return; }
-            if (Hushed || Frozen || dragging) { if (waiting == null) waitingSince = since; waiting = hello; return; }      // busy: a little later
+            if (Hushed || Frozen || dragging || Shy) { if (waiting == null) waitingSince = since; waiting = hello; return; }      // busy: a little later
             waiting = null;
             string when, file = Unfinished(t, out when), open = file != null ? Safe(file) : string.IsNullOrEmpty(t.Folder) ? null : t.Folder;
             TaskItem old = null;
@@ -1161,18 +1272,20 @@ namespace TaskBubble
 
         void CloseCard() { if (card != null) { var c = card; card = null; c.Close(); } }
 
-        void ShowCard(Card c)
+        void ShowCard(Card c, Point? from = null)
         {
             CloseCard();
             card = c;
             c.Closed += delegate { if (card == c) card = null; };
             Rect a = Area();
+            if (from != null) { var w = WF.Screen.FromPoint(new SD.Point((int)from.Value.X, (int)from.Value.Y)).WorkingArea; a = new Rect(w.Left, w.Top, w.Width, w.Height); }
             c.Left = a.Left / S; c.Top = a.Top / S;
             c.SizeChanged += delegate
             {
                 double half = MainD / 2 + (Store.Open.Count() > 1 ? SmallD + 20 : 12), x = AX / S, y = AY / S;
                 double left = a.Left / S + 8, right = a.Right / S - 8, top = a.Top / S + 8, bottom = a.Bottom / S - 8;
                 double w = c.ActualWidth, h = c.ActualHeight, cx = x - w / 2, cy;
+                if (from != null) { x = from.Value.X / S; y = Math.Min(bottom, from.Value.Y / S); cx = x - w / 2; half = 6; }
                 if (y + half + h <= bottom) cy = y + half;
                 else if (y - half - h >= top) cy = y - half - h;
                 else { cy = y - h / 2; cx = x + half + w <= right ? x + half : x - half - w; }   // no room above or below: beside it
@@ -1227,7 +1340,7 @@ namespace TaskBubble
         public void ToggleLanguage()
         {
             Tr.En = Store.English = !Store.English;
-            Store.Save();
+            Store.Save(); TrayText();
             string exe = Assembly.GetExecutingAssembly().Location;
             if (Shell.MenuOn(exe)) Shell.SetMenu(exe, true);            // its name in the Windows menu too
             if (File.Exists(SheetPath)) WriteSheet(false);              // and the headings of the sheet
@@ -1250,6 +1363,8 @@ namespace TaskBubble
             line();
             m.Add(new MenuEntry(Tr.T("تهدى على البطارية", "Rest on battery"), delegate { Store.Calm = !Store.Calm; Store.Save(); }, Store.Calm));
             m.Add(new MenuEntry(Tr.T("تستخبى في ملء الشاشة", "Hide in full screen"), delegate { Store.Cinema = !Store.Cinema; Store.Save(); }, Store.Cinema));
+            m.Add(new MenuEntry(Tr.T("تبعد عن الماوس (Ctrl يمسكها)", "Avoid the mouse (Ctrl holds)"), delegate { Store.Polite = !Store.Polite; Desk.Clear(); Store.Save(); }, Store.Polite));
+            m.Add(new MenuEntry(Tr.T("تبعد عن الفيديو", "Keep off videos"), delegate { Store.Shy = !Store.Shy; Store.Save(); }, Store.Shy));
             m.Add(new MenuEntry(Tr.T("ما تظهرش في مشاركة الشاشة", "Hide from screen sharing"), delegate { Store.Veil = !Store.Veil; Veil.Set(Store.Veil); Store.Save(); }, Store.Veil));
             line();
             m.Add(new MenuEntry(Tr.T("تشتغل مع تشغيل الجهاز", "Start with Windows"), ToggleAutostart, AutostartOn()));
@@ -1268,6 +1383,37 @@ namespace TaskBubble
             Collapse();
             SetForegroundWindow(b.Form.Handle);     // so the menu closes when you click anywhere else
             ShowCard(new MenuCard(t == null ? null : t.Title, items));
+        }
+
+        // ---- the icon next to the clock: the same menu, without having to catch the bubble
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint ExtractIconEx(string file, int index, IntPtr[] large, IntPtr[] small, uint n);
+
+        void ShowTray()
+        {
+            string exe = Assembly.GetExecutingAssembly().Location; var h = new IntPtr[1];
+            var icon = ExtractIconEx(exe, 0, null, h, 1) > 0 && h[0] != IntPtr.Zero ? SD.Icon.FromHandle(h[0]) : SD.SystemIcons.Application;
+            tray = new WF.NotifyIcon { Icon = icon, Visible = true };
+            tray.MouseUp += delegate { TrayMenu(new Point(WF.Cursor.Position.X, WF.Cursor.Position.Y)); };
+            TrayText();
+        }
+
+        void TrayText() { if (tray != null) tray.Text = Tr.T("TaskBubble · دوس Ctrl عشان تمسك الفقاعة", "TaskBubble · hold Ctrl to catch the bubble"); }
+
+        // the main task's menu, with the other tasks in it
+        public List<MenuEntry> BuildTray()
+        {
+            var t = Store.Current(); var items = BuildMenu(t, true); int at = items.FindIndex(x => x.Text == null);
+            var more = Others().Take(8).Select(o => new MenuEntry(Tr.T("انقل على: ", "Switch to: ") + o.Title, delegate { SwitchTo(o); }, false)).ToList();
+            if (more.Count > 0) { more.Insert(0, new MenuEntry(null, null, false)); items.InsertRange(Math.Max(0, at), more); }
+            return items;
+        }
+
+        public void TrayMenu(Point at)
+        {
+            pressed = null; var t = Store.Current();
+            Collapse();
+            SetForegroundWindow(MainBubble.Form.Handle);
+            ShowCard(new MenuCard(t == null ? null : t.Title, BuildTray()), at);
         }
 
         void HideAll()
